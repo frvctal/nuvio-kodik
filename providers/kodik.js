@@ -151,13 +151,14 @@ function extractStream(item, season, episode) {
   const rawLink = getEpisodeLink(item, season, episode);
   const fullUrl = rawLink.startsWith("//") ? "https:" + rawLink : rawLink;
   const hostMatch = fullUrl.match(/^https?:\/\/([^\/]+)/);
-  const playerHost = hostMatch ? hostMatch[1] : "kodik.info";
+  const playerHost = hostMatch ? hostMatch[1] : "kodikplayer.com";
+  const urlParts = fullUrl.match(/\/(seria|video)\/(\d+)\/([a-f0-9]+)/i);
 
   return fetch(fullUrl, { headers: { "User-Agent": "Mozilla/5.0" } })
     .then(function (res) { return res.text(); })
     .then(function (html) {
       let params = {};
-      const upMatch = html.match(/urlParams\s*=\s*'([^']+)'/);
+      const upMatch = html.match(/urlParams\s*=\s*['"](\{[^'"]+\})['"]/);
       if (upMatch) {
         try { params = JSON.parse(upMatch[1]); } catch (e) {}
       }
@@ -168,12 +169,24 @@ function extractStream(item, season, episode) {
       const pdSign = params.pd_sign || (html.match(/pd_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
       const ref = params.ref || (html.match(/ref\s*=\s*["']([^"']*)["']/) || [])[1] || "";
       const refSign = params.ref_sign || (html.match(/ref_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
-      const type = (html.match(/videoInfo\.type\s*=\s*["']([^"']+)["']/) || [])[1];
-      const hash = (html.match(/videoInfo\.hash\s*=\s*["']([^"']+)["']/) || [])[1];
-      const id = (html.match(/videoInfo\.id\s*=\s*["']([^"']+)["']/) || [])[1];
+
+      const type =
+        (html.match(/videoInfo\.type\s*=\s*["']([^"']+)["']/) || [])[1] ||
+        (html.match(/\btype\s*[:=]\s*["'](seria|video)["']/) || [])[1] ||
+        (urlParts && urlParts[1]);
+
+      const id =
+        (html.match(/videoInfo\.id\s*=\s*["']([^"']+)["']/) || [])[1] ||
+        (html.match(/\bvideoId\s*=\s*["']?(\d+)["']?/) || [])[1] ||
+        (urlParts && urlParts[2]);
+
+      const hash =
+        (html.match(/videoInfo\.hash\s*=\s*["']([^"']+)["']/) || [])[1] ||
+        (html.match(/\bvideoHash\s*=\s*["']([a-f0-9]+)["']/) || [])[1] ||
+        (urlParts && urlParts[3]);
 
       if (!type || !hash || !id) {
-        return { err: "no_vinfo (len=" + html.length + ", host=" + playerHost + ")" };
+        return { err: "no_vinfo (url=" + fullUrl.slice(0, 60) + ")" };
       }
 
       const body =
