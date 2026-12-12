@@ -1,13 +1,13 @@
 {
   "name": "Kodik RU Anime",
-  "version": "2.12.0",
+  "version": "2.13.0",
   "scrapers": [
     {
       "id": "kodik-ru",
       "name": "Kodik RU",
       "description": "Поиск аниме с русской озвучкой (Kodik)",
-      "version": "1.12.0",
-      "filename": "providers/kodik.js?v=13",
+      "version": "1.13.0",
+      "filename": "providers/kodik.js?v=14",
       "supportedTypes": ["tv", "movie", "anime", "series"],
       "enabled": true
     }
