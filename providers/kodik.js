@@ -61,19 +61,27 @@ function decodeKodikLink(encoded) {
   return null;
 }
 
-function getIds(tmdbId) {
-  const url = "https://arm.haglund.dev/api/v2/themoviedb?id=" + tmdbId;
+function getIds(rawId) {
+  const strId = String(rawId || "");
+  const isImdb = strId.indexOf("tt") === 0;
+  const url = isImdb
+    ? "https://arm.haglund.dev/api/v2/imdb?id=" + encodeURIComponent(strId)
+    : "https://arm.haglund.dev/api/v2/themoviedb?id=" + encodeURIComponent(strId);
+
   return fetch(url)
     .then(function (res) { return res.json(); })
     .then(function (data) {
       const list = Array.isArray(data) ? data : [data];
-      let imdb = null;
+      let imdb = isImdb ? strId : null;
       let mal = null;
       for (let i = 0; i < list.length; i++) {
         if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
         if (list[i] && list[i].myanimelist && !mal) mal = list[i].myanimelist;
       }
       return { imdb: imdb, mal: mal, raw: JSON.stringify(data).slice(0, 80) };
+    })
+    .catch(function () {
+      return { imdb: isImdb ? strId : null, mal: null, raw: "fetch_err" };
     });
 }
 
@@ -151,7 +159,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
       if (!token) return debugStream("Не удалось получить токен Kodik");
       if (!ids.imdb && !ids.mal) {
-        return debugStream("Нет ID для TMDB=" + tmdbId + " / ARM: " + ids.raw);
+        return debugStream("Нет ID для " + tmdbId + " / ARM: " + ids.raw);
       }
 
       const firstParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
