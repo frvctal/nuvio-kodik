@@ -87,7 +87,7 @@ function getIds(rawId) {
 
 function searchKodik(token, idParam) {
   const url = "https://kodikapi.com/search?token=" + encodeURIComponent(token) + "&" + idParam + "&with_episodes=true";
-  return fetch(url, { method: "POST" }).then(function (res) { return res.json(); });
+  return fetch(url).then(function (res) { return res.json(); });
 }
 
 function extractStream(playerUrl, translationTitle, season, episode) {
@@ -182,7 +182,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
             return debugStream("Kodik: " + data.error);
           }
           if (!data || !data.results || !data.results.length) {
-            return debugStream("Kodik вернул 0 для " + res.used);
+            return debugStream("0 для " + res.used + " | RAW: " + JSON.stringify(data).slice(0, 120));
           }
 
           let items = data.results.filter(function (item) {
