@@ -47,7 +47,7 @@ function decodeKodikLink(encoded) {
 }
 
 function getIds(tmdbId) {
-  const url = "https://arm.haglund.dev/api/v2/ids?source=themoviedb&id=" + tmdbId;
+  const url = "https://arm.haglund.dev/api/v2/themoviedb?id=" + tmdbId;
   return fetch(url)
     .then(function (res) { return res.json(); })
     .then(function (data) {
