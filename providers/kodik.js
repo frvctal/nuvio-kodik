@@ -112,24 +112,69 @@ function searchKodik(token, idParam) {
     });
 }
 
-function extractStream(playerUrl, translationTitle, season, episode) {
-  const fullUrl = playerUrl.startsWith("//") ? "https:" + playerUrl : playerUrl;
-  const urlWithEp = season && episode ? fullUrl + "?season=" + season + "&episode=" + episode : fullUrl;
+function getEpisodeLink(item, season, episode) {
+  if (item.seasons) {
+    const sObj = item.seasons[String(season)] || item.seasons["1"];
+    if (sObj && sObj.episodes && sObj.episodes[String(episode)]) {
+      return sObj.episodes[String(episode)];
+    }
+  }
+  const base = item.link;
+  if (season && episode) {
+    return base + (base.indexOf("?") === -1 ? "?" : "&") + "season=" + season + "&episode=" + episode;
+  }
+  return base;
+}
 
-  return fetch(urlWithEp, { headers: { "User-Agent": "Mozilla/5.0" } })
+function postVideoInfo(host, path, body) {
+  return fetch("https://" + host + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Requested-With": "XMLHttpRequest",
+      "User-Agent": "Mozilla/5.0"
+    },
+    body: body
+  }).then(function (res) {
+    return res.text().then(function (txt) {
+      try {
+        return { ok: true, status: res.status, data: JSON.parse(txt), raw: txt.slice(0, 80) };
+      } catch (e) {
+        return { ok: false, status: res.status, data: null, raw: txt.slice(0, 80) };
+      }
+    });
+  });
+}
+
+function extractStream(item, season, episode) {
+  const translationTitle = (item.translation && item.translation.title) || "Озвучка";
+  const rawLink = getEpisodeLink(item, season, episode);
+  const fullUrl = rawLink.startsWith("//") ? "https:" + rawLink : rawLink;
+  const hostMatch = fullUrl.match(/^https?:\/\/([^\/]+)/);
+  const playerHost = hostMatch ? hostMatch[1] : "kodik.info";
+
+  return fetch(fullUrl, { headers: { "User-Agent": "Mozilla/5.0" } })
     .then(function (res) { return res.text(); })
     .then(function (html) {
-      const domain = (html.match(/domain\s*=\s*"([^"]+)"/) || [])[1];
-      const dSign = (html.match(/d_sign\s*=\s*"([^"]+)"/) || [])[1];
-      const pd = (html.match(/pd\s*=\s*"([^"]+)"/) || [])[1];
-      const pdSign = (html.match(/pd_sign\s*=\s*"([^"]+)"/) || [])[1];
-      const ref = (html.match(/ref\s*=\s*"([^"]*)"/) || [])[1] || "";
-      const refSign = (html.match(/ref_sign\s*=\s*"([^"]+)"/) || [])[1];
-      const type = (html.match(/videoInfo\.type\s*=\s*'([^']+)'/) || [])[1];
-      const hash = (html.match(/videoInfo\.hash\s*=\s*'([^']+)'/) || [])[1];
-      const id = (html.match(/videoInfo\.id\s*=\s*'([^']+)'/) || [])[1];
+      let params = {};
+      const upMatch = html.match(/urlParams\s*=\s*'([^']+)'/);
+      if (upMatch) {
+        try { params = JSON.parse(upMatch[1]); } catch (e) {}
+      }
 
-      if (!type || !hash || !id || !pd) return null;
+      const domain = params.d || (html.match(/domain\s*=\s*["']([^"']+)["']/) || [])[1] || "";
+      const dSign = params.d_sign || (html.match(/d_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
+      const pd = params.pd || (html.match(/pd\s*=\s*["']([^"']+)["']/) || [])[1] || playerHost;
+      const pdSign = params.pd_sign || (html.match(/pd_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
+      const ref = params.ref || (html.match(/ref\s*=\s*["']([^"']*)["']/) || [])[1] || "";
+      const refSign = params.ref_sign || (html.match(/ref_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
+      const type = (html.match(/videoInfo\.type\s*=\s*["']([^"']+)["']/) || [])[1];
+      const hash = (html.match(/videoInfo\.hash\s*=\s*["']([^"']+)["']/) || [])[1];
+      const id = (html.match(/videoInfo\.id\s*=\s*["']([^"']+)["']/) || [])[1];
+
+      if (!type || !hash || !id) {
+        return { err: "no_vinfo (len=" + html.length + ", host=" + playerHost + ")" };
+      }
 
       const body =
         "d=" + encodeURIComponent(domain) +
@@ -143,34 +188,37 @@ function extractStream(playerUrl, translationTitle, season, episode) {
         "&id=" + encodeURIComponent(id) +
         "&bad_user=false&cdn_is_working=true";
 
-      return fetch("https://" + pd + "/ftor", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": "Mozilla/5.0"
-        },
-        body: body
+      return postVideoInfo(pd, "/ftor", body).then(function (r1) {
+        if (r1.data && r1.data.links) return r1;
+        return postVideoInfo(pd, "/gvi", body).then(function (r2) {
+          if (r2.data && r2.data.links) return r2;
+          return { err: "ftor=" + r1.status + " gvi=" + r2.status + " (" + r2.raw + ")" };
+        });
       });
     })
-    .then(function (res) { return res ? res.json() : null; })
-    .then(function (data) {
-      if (!data || !data.links) return null;
+    .then(function (res) {
+      if (!res || res.err) return res || { err: "empty_res" };
+      const data = res.data;
       const qualities = Object.keys(data.links).sort(function (a, b) { return parseInt(b) - parseInt(a); });
-      if (!qualities.length) return null;
+      if (!qualities.length) return { err: "no_qualities" };
 
       const bestQuality = qualities[0];
       const encodedSrc = data.links[bestQuality][0].src;
       const streamUrl = decodeKodikLink(encodedSrc);
-      if (!streamUrl) return null;
+      if (!streamUrl) return { err: "decode_fail" };
 
       return {
-        name: "Kodik " + bestQuality + "p • " + translationTitle,
-        title: "🎙 " + translationTitle,
-        url: streamUrl,
-        quality: bestQuality + "p"
+        stream: {
+          name: "Kodik " + bestQuality + "p • " + translationTitle,
+          title: "🎙 " + translationTitle,
+          url: streamUrl,
+          quality: bestQuality + "p"
+        }
       };
     })
-    .catch(function () { return null; });
+    .catch(function (e) {
+      return { err: "catch: " + (e && e.message ? e.message : e) };
+    });
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
@@ -215,14 +263,14 @@ function getStreams(tmdbId, mediaType, season, episode) {
           items = items.slice(0, 6);
 
           const tasks = items.map(function (item) {
-            const title = (item.translation && item.translation.title) || "Озвучка";
-            return extractStream(item.link, title, season, episode);
+            return extractStream(item, season, episode);
           });
 
-          return Promise.all(tasks).then(function (streams) {
-            const valid = streams.filter(Boolean);
+          return Promise.all(tasks).then(function (resultsList) {
+            const valid = resultsList.filter(function (r) { return r && r.stream; }).map(function (r) { return r.stream; });
             if (!valid.length) {
-              return debugStream("Найдено " + items.length + " озв. (" + wrap.used + "), но нет m3u8");
+              const firstErr = (resultsList[0] && resultsList[0].err) || "unknown";
+              return debugStream("Найдено " + items.length + " озв., но нет m3u8 | " + firstErr);
             }
             return valid;
           });
