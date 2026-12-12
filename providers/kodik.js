@@ -114,9 +114,12 @@ function searchKodik(token, idParam) {
 
 function getEpisodeLink(item, season, episode) {
   if (item.seasons) {
-    const sObj = item.seasons[String(season)] || item.seasons["1"];
-    if (sObj && sObj.episodes && sObj.episodes[String(episode)]) {
-      return sObj.episodes[String(episode)];
+    const sKeys = Object.keys(item.seasons);
+    const sObj = item.seasons[String(season)] || item.seasons["1"] || (sKeys.length ? item.seasons[sKeys[0]] : null);
+    if (sObj && sObj.episodes) {
+      const epVal = sObj.episodes[String(episode)];
+      if (typeof epVal === "string") return epVal;
+      if (epVal && epVal.link) return epVal.link;
     }
   }
   const base = item.link;
@@ -172,20 +175,30 @@ function extractStream(item, season, episode) {
       const ref = params.ref || (html.match(/ref\s*=\s*["']([^"']*)["']/) || [])[1] || "";
       const refSign = params.ref_sign || (html.match(/ref_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
 
-      const type =
+      let type =
         (html.match(/videoInfo\.type\s*=\s*["']([^"']+)["']/) || [])[1] ||
         (html.match(/\btype\s*[:=]\s*["'](seria|video)["']/) || [])[1] ||
         (urlParts && urlParts[1]);
 
-      const id =
+      let id =
         (html.match(/videoInfo\.id\s*=\s*["']([^"']+)["']/) || [])[1] ||
         (html.match(/\bvideoId\s*=\s*["']?(\d+)["']?/) || [])[1] ||
         (urlParts && urlParts[2]);
 
-      const hash =
+      let hash =
         (html.match(/videoInfo\.hash\s*=\s*["']([^"']+)["']/) || [])[1] ||
         (html.match(/\bvideoHash\s*=\s*["']([a-f0-9]+)["']/) || [])[1] ||
         (urlParts && urlParts[3]);
+
+      if (!id || !hash) {
+        const epRegex = new RegExp('<option[^>]+value="' + String(episode || 1) + '"[^>]+data-id="(\\d+)"[^>]+data-hash="([a-f0-9]+)"', "i");
+        const epMatch = html.match(epRegex) || html.match(/data-id="(\d+)"[^>]+data-hash="([a-f0-9]+)"/i);
+        if (epMatch) {
+          type = "seria";
+          id = epMatch[1];
+          hash = epMatch[2];
+        }
+      }
 
       if (!type || !hash || !id) {
         return { err: "no_vinfo (url=" + fullUrl.slice(0, 60) + ")" };
