@@ -39,11 +39,7 @@ function decodeKodikLink(encoded) {
       return String.fromCharCode(((c.charCodeAt(0) - base + shift) % 26) + base);
     });
     const decoded = decodeBase64(rotated);
-    if (
-      decoded.indexOf(".m3u8") !== -1 ||
-      decoded.indexOf("//") === 0 ||
-      decoded.indexOf("http") === 0
-    ) {
+    if (decoded.indexOf(".m3u8") !== -1 || decoded.indexOf("//") === 0 || decoded.indexOf("http") === 0) {
       return decoded.startsWith("//") ? "https:" + decoded : decoded;
     }
   }
@@ -51,11 +47,28 @@ function decodeKodikLink(encoded) {
 }
 
 function getIds(tmdbId) {
-  const url = `https://arm.haglund.dev/api/v2/ids?source=themoviedb&id=${tmdbId}`; return fetch(url) .then((res) => res.json()) .then((data) => { const list = Array.isArray(data) ? data : [data]; let imdb = null; let mal = null; for (let i = 0; i < list.length; i++) { if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb; if (list[i] && list[i].myanimelist && !mal) mal = list[i].myanimelist; } return { imdb: imdb, mal: mal, raw: JSON.stringify(data).slice(0, 80) }; }); }  function extractStream(playerUrl, translationTitle, season, episode) { const fullUrl = playerUrl.startsWith("//") ? "https:" + playerUrl : playerUrl; const urlWithEp = season && episode ? `${fullUrl}?season=${season}&episode=${episode}` : fullUrl;
+  const url = "https://arm.haglund.dev/api/v2/ids?source=themoviedb&id=" + tmdbId;
+  return fetch(url)
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      const list = Array.isArray(data) ? data : [data];
+      let imdb = null;
+      let mal = null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
+        if (list[i] && list[i].myanimelist && !mal) mal = list[i].myanimelist;
+      }
+      return { imdb: imdb, mal: mal, raw: JSON.stringify(data).slice(0, 80) };
+    });
+}
+
+function extractStream(playerUrl, translationTitle, season, episode) {
+  const fullUrl = playerUrl.startsWith("//") ? "https:" + playerUrl : playerUrl;
+  const urlWithEp = season && episode ? fullUrl + "?season=" + season + "&episode=" + episode : fullUrl;
 
   return fetch(urlWithEp, { headers: { "User-Agent": "Mozilla/5.0" } })
-    .then((res) => res.text())
-    .then((html) => {
+    .then(function (res) { return res.text(); })
+    .then(function (html) {
       const domain = (html.match(/domain\s*=\s*"([^"]+)"/) || [])[1];
       const dSign = (html.match(/d_sign\s*=\s*"([^"]+)"/) || [])[1];
       const pd = (html.match(/pd\s*=\s*"([^"]+)"/) || [])[1];
@@ -69,10 +82,18 @@ function getIds(tmdbId) {
       if (!type || !hash || !id || !pd) return null;
 
       const body =
-        `d=${encodeURIComponent(domain)}&d_sign=${encodeURIComponent(dSign)}` +
-        `&pd=${encodeURIComponent(pd)}&pd_sign=${encodeURIComponent(pdSign)}` +
-        `&ref=${encodeURIComponent(ref)}&ref_sign=${encodeURIComponent(refSign)}` +
-        `&type=${encodeURIComponent(type)}&hash=${encodeURIComponent(hash)}&id=${encodeURIComponent(id)}` + `&bad_user=false&cdn_is_working=true`;  return fetch(`https://${pd}/ftor`, {
+        "d=" + encodeURIComponent(domain) +
+        "&d_sign=" + encodeURIComponent(dSign) +
+        "&pd=" + encodeURIComponent(pd) +
+        "&pd_sign=" + encodeURIComponent(pdSign) +
+        "&ref=" + encodeURIComponent(ref) +
+        "&ref_sign=" + encodeURIComponent(refSign) +
+        "&type=" + encodeURIComponent(type) +
+        "&hash=" + encodeURIComponent(hash) +
+        "&id=" + encodeURIComponent(id) +
+        "&bad_user=false&cdn_is_working=true";
+
+      return fetch("https://" + pd + "/ftor", {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -81,10 +102,10 @@ function getIds(tmdbId) {
         body: body
       });
     })
-    .then((res) => (res ? res.json() : null))
-    .then((data) => {
+    .then(function (res) { return res ? res.json() : null; })
+    .then(function (data) {
       if (!data || !data.links) return null;
-      const qualities = Object.keys(data.links).sort((a, b) => parseInt(b) - parseInt(a));
+      const qualities = Object.keys(data.links).sort(function (a, b) { return parseInt(b) - parseInt(a); });
       if (!qualities.length) return null;
 
       const bestQuality = qualities[0];
@@ -93,43 +114,61 @@ function getIds(tmdbId) {
       if (!streamUrl) return null;
 
       return {
-        name: `Kodik ${bestQuality}p • ${translationTitle}`,
-        title: `🎙 ${translationTitle}`, url: streamUrl, quality: `${bestQuality}p`
+        name: "Kodik " + bestQuality + "p • " + translationTitle,
+        title: "🎙 " + translationTitle,
+        url: streamUrl,
+        quality: bestQuality + "p"
       };
     })
-    .catch(() => null);
+    .catch(function () { return null; });
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
   return getIds(tmdbId)
-    .then((ids) => {
+    .then(function (ids) {
       if (!ids.imdb && !ids.mal) {
-        return debugStream(`Нет ID для TMDB=${tmdbId} \vert{} ARM:${ids.raw}`);
+        return debugStream("Нет ID для TMDB=" + tmdbId + " / ARM: " + ids.raw);
       }
 
-      const idParam = ids.mal
-        ? `shikimori_id=${ids.mal}` : `imdb_id=${ids.imdb}`;
-      const apiUrl = `https://kodik-api.com/search?token=${KODIK_TOKEN}&${idParam}&with_episodes=true`;
+      const idParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
+      const apiUrl = "https://kodik-api.com/search?token=" + KODIK_TOKEN + "&" + idParam + "&with_episodes=true";
 
       return fetch(apiUrl, { method: "POST" })
-        .then((res) => res.json())
-        .then((data) => {
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
           if (data && data.error) {
-            return debugStream(`Ошибка Kodik API: ${data.error}`); } if (!data \vert{}\vert{} !data.results \vert{}\vert{} !data.results.length) { return debugStream(`Kodik вернул 0 для ${idParam}`);
+            return debugStream("Ошибка Kodik API: " + data.error);
+          }
+          if (!data || !data.results || !data.results.length) {
+            return debugStream("Kodik вернул 0 для " + idParam);
           }
 
-          let items = data.results.filter(
-            (item) => !item.last_season || Number(item.last_season) === Number(season)
-          );
+          let items = data.results.filter(function (item) {
+            return !item.last_season || Number(item.last_season) === Number(season);
+          });
           if (!items.length) items = data.results;
           items = items.slice(0, 6);
 
-          const tasks = items.map((item) => {
+          const tasks = items.map(function (item) {
             const title = (item.translation && item.translation.title) || "Озвучка";
             return extractStream(item.link, title, season, episode);
           });
 
-          return Promise.all(tasks).then((streams) => {
+          return Promise.all(tasks).then(function (streams) {
             const valid = streams.filter(Boolean);
             if (!valid.length) {
-              return debugStream(`Найдено ${items.length} озв. (${idParam}), но нет m3
+              return debugStream("Найдено " + items.length + " озв. (" + idParam + "), но нет m3u8");
+            }
+            return valid;
+          });
+        })
+        .catch(function (err) {
+          return debugStream("Сбой Kodik: " + (err && err.message ? err.message : err));
+        });
+    })
+    .catch(function (err) {
+      return debugStream("Сбой ARM: " + (err && err.message ? err.message : err));
+    });
+}
+
+module.exports = { getStreams };
