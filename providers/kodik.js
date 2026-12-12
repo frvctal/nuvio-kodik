@@ -1,4 +1,4 @@
-const KODIK_TOKEN = "b7cc4293ed475c4ad1fd599d114f4435";
+let cachedToken = null;
 
 function debugStream(msg) {
   return [{
@@ -26,6 +26,33 @@ function decodeBase64(str) {
     if (e4 !== 64) output += String.fromCharCode(c3);
   }
   return output;
+}
+
+function decryptToken(tkn) {
+  if (!tkn) return null;
+  const half = Math.floor(tkn.length / 2);
+  const p1 = tkn.slice(0, half).split("").reverse().join("");
+  const p2 = tkn.slice(half).split("").reverse().join("");
+  return decodeBase64(p2) + decodeBase64(p1);
+}
+
+function getKodikToken() {
+  if (cachedToken) return Promise.resolve(cachedToken);
+  const url = "https://raw.githubusercontent.com/YaNesyTortiK/AnimeParsers/main/kdk_tokns/tokens.json";
+  return fetch(url)
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      const pool = [].concat(data.stable || [], data.unstable || []);
+      for (let i = 0; i < pool.length; i++) {
+        const item = pool[i];
+        const avail = item && item.functions_availability;
+        if (item && item.tokn && (!avail || avail.search_by_id || avail.search)) {
+          cachedToken = decryptToken(item.tokn);
+          return cachedToken;
+        }
+      }
+      return null;
+    });
 }
 
 function decodeKodikLink(encoded) {
@@ -147,21 +174,25 @@ function extractStream(playerUrl, translationTitle, season, episode) {
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
-  return getIds(tmdbId)
-    .then(function (ids) {
+  return Promise.all([getIds(tmdbId), getKodikToken()])
+    .then(function (results) {
+      const ids = results[0];
+      const token = results[1];
+
+      if (!token) return debugStream("Не удалось получить токен из tokens.json");
       if (!ids.imdb && !ids.mal) {
         return debugStream("Нет ID для " + tmdbId + " / ARM: " + ids.raw);
       }
 
       const firstParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
-      return searchKodik(KODIK_TOKEN, firstParam)
+      return searchKodik(token, firstParam)
         .then(function (res) {
           if (res.data && res.data.results && res.data.results.length) {
             return { res: res, used: firstParam };
           }
           if (ids.mal && ids.imdb) {
             const fallbackParam = "imdb_id=" + ids.imdb;
-            return searchKodik(KODIK_TOKEN, fallbackParam).then(function (fbRes) {
+            return searchKodik(token, fallbackParam).then(function (fbRes) {
               return { res: fbRes, used: firstParam + " + " + fallbackParam };
             });
           }
@@ -170,7 +201,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
         .then(function (wrap) {
           const data = wrap.res.data;
           if (data && data.error) {
-            return debugStream("Kodik: " + data.error + " [tok=" + KODIK_TOKEN.slice(0, 6) + "]");
+            cachedToken = null;
+            return debugStream("Kodik: " + data.error + " [tok=" + token.slice(0, 6) + "]");
           }
           if (!data || !data.results || !data.results.length) {
             return debugStream("0 (" + wrap.used + ") HTTP " + wrap.res.status + ": " + wrap.res.raw);
@@ -200,7 +232,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         });
     })
     .catch(function (err) {
-      return debugStream("Сбой ARM: " + (err && err.message ? err.message : err));
+      return debugStream("Сбой ARM/Token: " + (err && err.message ? err.message : err));
     });
 }
 
