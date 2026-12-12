@@ -93,16 +93,60 @@ function decodeKodikLink(encoded) {
   return null;
 }
 
+function getKitsuFallbackMal(kitsuId) {
+  return fetch("https://kitsu.io/api/edge/anime/" + encodeURIComponent(kitsuId) + "/mappings")
+    .then(function (res) { return res.ok ? res.json() : null; })
+    .then(function (data) {
+      const list = (data && data.data) || [];
+      for (let i = 0; i < list.length; i++) {
+        const attr = list[i] && list[i].attributes;
+        if (attr && attr.externalSite === "myanimelist/anime" && attr.externalId) {
+          return attr.externalId;
+        }
+      }
+      return null;
+    })
+    .catch(function () { return null; });
+}
+
 function getIds(rawId) {
-  const strId = String(rawId || "");
+  const strId = String(rawId || "").trim();
+  const isKitsu = strId.indexOf("kitsu:") === 0;
   const isImdb = strId.indexOf("tt") === 0;
+
+  if (isKitsu) {
+    const kitsuId = strId.split(":")[1];
+    if (!kitsuId) return Promise.resolve({ imdb: null, mal: null, isKitsu: true });
+
+    return fetch("https://arm.haglund.dev/api/v2/kitsu?id=" + encodeURIComponent(kitsuId))
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        const list = Array.isArray(data) ? data : (data ? [data] : []);
+        let imdb = null;
+        let mal = null;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
+          if (list[i] && list[i].myanimelist && !mal) mal = list[i].myanimelist;
+        }
+        if (mal) return { imdb: imdb, mal: mal, isKitsu: true };
+        return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
+          return { imdb: imdb, mal: fallbackMal, isKitsu: true };
+        });
+      })
+      .catch(function () {
+        return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
+          return { imdb: null, mal: fallbackMal, isKitsu: true };
+        });
+      });
+  }
+
   const url = isImdb
     ? "https://arm.haglund.dev/api/v2/imdb?id=" + encodeURIComponent(strId)
     : "https://arm.haglund.dev/api/v2/themoviedb?id=" + encodeURIComponent(strId);
 
   return fetch(url)
     .then(function (res) {
-      if (!res.ok) return { imdb: null, mal: null };
+      if (!res.ok) return { imdb: null, mal: null, isKitsu: false };
       return res.json();
     })
     .then(function (data) {
@@ -113,10 +157,10 @@ function getIds(rawId) {
         if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
         if (list[i] && list[i].myanimelist && !mal) mal = list[i].myanimelist;
       }
-      return { imdb: imdb, mal: mal };
+      return { imdb: imdb, mal: mal, isKitsu: false };
     })
     .catch(function () {
-      return { imdb: null, mal: null };
+      return { imdb: null, mal: null, isKitsu: false };
     });
 }
 
@@ -249,9 +293,19 @@ function extractStream(item, season, episode) {
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
+  let effSeason = season;
+  let effEpisode = episode;
+  const strRaw = String(tmdbId || "").trim();
+  if (strRaw.indexOf("kitsu:") === 0) {
+    const kParts = strRaw.split(":");
+    if (kParts.length >= 3 && !effEpisode) {
+      effSeason = 1;
+      effEpisode = Number(kParts[2]) || 1;
+    }
+  }
+
   return getIds(tmdbId)
     .then(function (ids) {
-      // Если тайтла нет в базе аниме (ARM / MAL) — сразу выходим
       if (!ids.mal) return [];
 
       return getKodikToken().then(function (token) {
@@ -270,14 +324,17 @@ function getStreams(tmdbId, mediaType, season, episode) {
             }
             if (!data.results || !data.results.length) return [];
 
-            let items = data.results.filter(function (item) {
-              return !item.last_season || Number(item.last_season) === Number(season);
-            });
-            if (!items.length) items = data.results;
+            let items = data.results;
+            if (!ids.isKitsu) {
+              items = data.results.filter(function (item) {
+                return !item.last_season || Number(item.last_season) === Number(effSeason);
+              });
+              if (!items.length) items = data.results;
+            }
             items = items.slice(0, 6);
 
             const tasks = items.map(function (item) {
-              return extractStream(item, season, episode);
+              return extractStream(item, effSeason, effEpisode);
             });
 
             return Promise.all(tasks).then(function (streams) {
