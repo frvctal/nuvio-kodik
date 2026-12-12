@@ -133,7 +133,7 @@ function postVideoInfo(host, path, body, referer) {
   return fetch("https://" + host + path, {
     method: "POST",
     headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With": "XMLHttpRequest",
       "Origin": "https://" + host,
       "Referer": referer,
@@ -214,11 +214,11 @@ function extractStream(item, season, episode) {
         "&type=" + encodeURIComponent(type) +
         "&hash=" + encodeURIComponent(hash) +
         "&id=" + encodeURIComponent(id) +
-        "&bad_user=false&cdn_is_working=true";
+        "&bad_user=true&cdn_is_working=true&info=%7B%7D";
 
       return postVideoInfo(pd, "/ftor", body, fullUrl).then(function (r1) {
         if (r1.data && r1.data.links) return r1;
-        return { err: "ftor=" + r1.status + " ds=" + dSign.length + " (" + r1.raw + ")" };
+        return { err: "ftor=" + r1.status + " t=" + type + " id=" + id + " pd=" + pd + " pds=" + pdSign.length };
       });
     })
     .then(function (res) {
