@@ -14,7 +14,8 @@ function getKodikToken() {
   return fetch("https://kodik-add.com/add-players.min.js?v=2")
     .then(function (res) { return res.text(); })
     .then(function (js) {
-      const m = js.match(/token\s*[:=]\s*["']([a-zA-Z0-9]{20,})["']/);
+      const m = js.match(/token\s*[:=]\s*["']([a-f0-9]{32})["']/i) ||
+                js.match(/["']([a-f0-9]{32})["']/i);
       if (m && m[1]) {
         cachedToken = m[1];
         return cachedToken;
@@ -151,13 +152,17 @@ function getStreams(tmdbId, mediaType, season, episode) {
       }
 
       const idParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
-      const apiUrl = "https://kodik-api.com/search?token=" + token + "&" + idParam + "&with_episodes=true";
+      const body = "token=" + encodeURIComponent(token) + "&" + idParam + "&with_episodes=true";
 
-      return fetch(apiUrl, { method: "POST" })
+      return fetch("https://kodikapi.com/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body
+      })
         .then(function (res) { return res.json(); })
         .then(function (data) {
           if (data && data.error) {
-            return debugStream("Ошибка Kodik API: " + data.error);
+            return debugStream("Kodik: " + data.error + " [tok=" + token.slice(0, 8) + "(" + token.length + ")]");
           }
           if (!data || !data.results || !data.results.length) {
             return debugStream("Kodik вернул 0 для " + idParam);
