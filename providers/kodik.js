@@ -131,7 +131,7 @@ function getIds(rawId) {
 
   if (isKitsu) {
     const kitsuId = strId.split(":")[1];
-    if (!kitsuId) return Promise.resolve({ imdb: null, malList: [], isKitsu: true });
+    if (!kitsuId) return Promise.resolve({ imdb: null, malList: [] });
 
     return fetch("https://arm.haglund.dev/api/v2/kitsu?id=" + encodeURIComponent(kitsuId))
       .then(function (res) { return res.ok ? res.json() : null; })
@@ -145,14 +145,14 @@ function getIds(rawId) {
             malList.push(list[i].myanimelist);
           }
         }
-        if (malList.length) return { imdb: imdb, malList: malList, isKitsu: true };
+        if (malList.length) return { imdb: imdb, malList: malList };
         return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
-          return { imdb: imdb, malList: fallbackMal ? [fallbackMal] : [], isKitsu: true };
+          return { imdb: imdb, malList: fallbackMal ? [fallbackMal] : [] };
         });
       })
       .catch(function () {
         return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
-          return { imdb: null, malList: fallbackMal ? [fallbackMal] : [], isKitsu: true };
+          return { imdb: null, malList: fallbackMal ? [fallbackMal] : [] };
         });
       });
   }
@@ -163,7 +163,7 @@ function getIds(rawId) {
 
   return fetch(url)
     .then(function (res) {
-      if (!res.ok) return { imdb: null, malList: [], isKitsu: false };
+      if (!res.ok) return { imdb: null, malList: [] };
       return res.json();
     })
     .then(function (data) {
@@ -176,10 +176,10 @@ function getIds(rawId) {
           malList.push(list[i].myanimelist);
         }
       }
-      return { imdb: imdb, malList: malList, isKitsu: false };
+      return { imdb: imdb, malList: malList };
     })
     .catch(function () {
-      return { imdb: null, malList: [], isKitsu: false };
+      return { imdb: null, malList: [] };
     });
 }
 
@@ -194,20 +194,61 @@ function searchKodik(token, idParam) {
     .catch(function () { return null; });
 }
 
-function getEpisodeLink(item, targetSeason, targetEpisode) {
+function searchAllMal(token, malList) {
+  const capped = malList.slice(0, 6);
+  const requests = capped.map(function (malId) {
+    return searchKodik(token, "shikimori_id=" + encodeURIComponent(String(malId)));
+  });
+
+  return Promise.all(requests).then(function (responses) {
+    const merged = [];
+    const seen = {};
+    let hasAuthError = false;
+
+    for (let i = 0; i < responses.length; i++) {
+      const data = responses[i];
+      if (!data) continue;
+      if (data.error) {
+        hasAuthError = true;
+        continue;
+      }
+      if (data.results && data.results.length) {
+        for (let j = 0; j < data.results.length; j++) {
+          const item = data.results[j];
+          const key = item.id || (String(item.shikimori_id) + "_" + String(item.translation && item.translation.id));
+          if (!seen[key]) {
+            seen[key] = true;
+            merged.push(item);
+          }
+        }
+      }
+    }
+
+    if (!merged.length && hasAuthError) {
+      cachedToken = null;
+    }
+
+    return merged;
+  });
+}
+
+function getEpisodeLink(item, season, episode) {
   if (item.seasons) {
-    const sObj = item.seasons[String(targetSeason)];
+    const sKeys = Object.keys(item.seasons);
+    const sObj = item.seasons[String(season)] || item.seasons["1"] || (sKeys.length ? item.seasons[sKeys[0]] : null);
     if (sObj && sObj.episodes) {
-      const epVal = sObj.episodes[String(targetEpisode)];
+      const epVal = sObj.episodes[String(episode)];
       if (typeof epVal === "string") return epVal;
       if (epVal && epVal.link) return epVal.link;
+      if (Object.keys(sObj.episodes).length > 0) return null;
     }
-    return null;
   }
-  if (Number(targetSeason) === 1 && Number(targetEpisode) === 1) {
-    return item.link;
+  const base = item.link;
+  if (!base) return null;
+  if (season && episode) {
+    return base + (base.indexOf("?") === -1 ? "?" : "&") + "season=" + season + "&episode=" + episode;
   }
-  return null;
+  return base;
 }
 
 function postVideoInfo(url, body, referer, host) {
@@ -237,10 +278,10 @@ function studioScore(item) {
   return 0;
 }
 
-function extractStream(item, targetSeason, targetEpisode) {
+function extractStream(item, season, episode) {
   const translationTitle = (item.translation && item.translation.title) || "Озвучка";
   const animeTitle = item.title || "";
-  const rawLink = getEpisodeLink(item, targetSeason, targetEpisode);
+  const rawLink = getEpisodeLink(item, season, episode);
   if (!rawLink) return Promise.resolve(null);
 
   const fullUrl = rawLink.startsWith("//") ? "https:" + rawLink : rawLink;
@@ -275,7 +316,7 @@ function extractStream(item, targetSeason, targetEpisode) {
         (urlParts && urlParts[3]);
 
       if (!id || !hash) {
-        const epRegex = new RegExp('<option[^>]+value="' + String(targetEpisode || 1) + '"[^>]+data-id="(\\d+)"[^>]+data-hash="([a-f0-9]+)"', "i");
+        const epRegex = new RegExp('<option[^>]+value="' + String(episode || 1) + '"[^>]+data-id="(\\d+)"[^>]+data-hash="([a-f0-9]+)"', "i");
         const epMatch = html.match(epRegex) || html.match(/data-id="(\d+)"[^>]+data-hash="([a-f0-9]+)"/i);
         if (epMatch) {
           type = "seria";
@@ -338,74 +379,55 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
   return getIds(tmdbId)
     .then(function (ids) {
-      if (!ids.malList || !ids.malList.length) return [];
+      if ((!ids.malList || !ids.malList.length) && !ids.imdb) return [];
 
       return getKodikToken().then(function (token) {
         if (!token) return [];
 
-        const cappedMal = ids.malList.slice(0, 8);
-        const queryParam = "shikimori_id=" + cappedMal.join(",");
+        const malPromise = (ids.malList && ids.malList.length)
+          ? searchAllMal(token, ids.malList)
+          : Promise.resolve([]);
 
-        return searchKodik(token, queryParam)
-          .then(function (data) {
-            if (data && data.results && data.results.length) return data;
-            if (ids.imdb) return searchKodik(token, "imdb_id=" + ids.imdb);
-            return data;
+        return malPromise
+          .then(function (results) {
+            if (results && results.length) return results;
+            if (ids.imdb) {
+              return searchKodik(token, "imdb_id=" + encodeURIComponent(ids.imdb))
+                .then(function (d) { return (d && d.results) || []; });
+            }
+            return [];
           })
-          .then(function (data) {
-            if (!data || data.error) {
-              if (data && data.error) cachedToken = null;
-              return [];
-            }
-            if (!data.results || !data.results.length) return [];
-
-            // Подбираем пару (item, сезон внутри карточки Kodik) под запрошенный сезон
-            const candidates = [];
-            const targetMalForSeason = effSeason > 1 && cappedMal.length >= effSeason
-              ? String(cappedMal[effSeason - 1])
-              : null;
-
-            for (let i = 0; i < data.results.length; i++) {
-              const item = data.results[i];
-              const itemMal = String(item.shikimori_id || "");
-
-              if (effSeason === 1) {
-                // Для Kitsu и 1-го сезона: каждый тайтл в Kodik нумеруется с 1-го сезона
-                if (getEpisodeLink(item, 1, effEpisode)) {
-                  candidates.push({ item: item, s: 1 });
-                }
-              } else {
-                // Если это многосезонная карточка (например, IMDb Durarara!!x2 S2/S3)
-                if (targetMalForSeason && itemMal === targetMalForSeason && getEpisodeLink(item, 1, effEpisode)) {
-                  candidates.push({ item: item, s: 1 });
-                } else if (getEpisodeLink(item, effSeason, effEpisode)) {
-                  candidates.push({ item: item, s: effSeason });
-                }
-              }
-            }
-
-            if (!candidates.length) return [];
+          .then(function (results) {
+            if (!results || !results.length) return [];
 
             // Сортируем по приоритету русских студий
-            candidates.sort(function (a, b) {
-              return studioScore(b.item) - studioScore(a.item);
+            results.sort(function (a, b) {
+              return studioScore(b) - studioScore(a);
             });
 
-            // Берём до 3 лучших озвучек на каждую часть франшизы (макс. 12 потоков)
+            // Если в ответе только 1 часть франшизы — берём до 6 озвучек; если несколько — по 3 на каждую часть
+            const uniqueParts = {};
+            for (let i = 0; i < results.length; i++) {
+              const pKey = String(results[i].shikimori_id || results[i].title || i);
+              uniqueParts[pKey] = true;
+            }
+            const perPartLimit = Object.keys(uniqueParts).length > 1 ? 3 : 6;
+
             const perPartCount = {};
             const selected = [];
-            for (let i = 0; i < candidates.length; i++) {
-              const key = String(candidates[i].item.shikimori_id || candidates[i].item.id);
-              const count = perPartCount[key] || 0;
-              if (count < 3) {
-                perPartCount[key] = count + 1;
-                selected.push(candidates[i]);
+            for (let i = 0; i < results.length; i++) {
+              const item = results[i];
+              const pKey = String(item.shikimori_id || item.title || i);
+              const count = perPartCount[pKey] || 0;
+              if (count < perPartLimit) {
+                perPartCount[pKey] = count + 1;
+                selected.push(item);
               }
               if (selected.length >= 12) break;
             }
 
-            const tasks = selected.map(function (c) {
-              return extractStream(c.item, c.s, effEpisode);
+            const tasks = selected.map(function (item) {
+              return extractStream(item, effSeason, effEpisode);
             });
 
             return Promise.all(tasks).then(function (streams) {
