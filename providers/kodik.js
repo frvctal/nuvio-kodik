@@ -59,7 +59,7 @@ function getKodikToken() {
 function getPlayerEndpoint(host, html) {
   if (cachedEndpoint) return Promise.resolve(cachedEndpoint);
   const scriptMatch = html.match(/src=["']((?:https?:)?\/\/[^"']*\/assets\/js\/app\.[^"']+\.js[^"']*|\/assets\/js\/app\.[^"']+\.js[^"']*)["']/i);
-  if (!scriptMatch) return Promise.resolve({ ep: "/ftor", src: "no_js" });
+  if (!scriptMatch) return Promise.resolve({ ep: "/ftor", src: "no_js", snip: "" });
 
   let jsUrl = scriptMatch[1];
   if (jsUrl.startsWith("//")) jsUrl = "https:" + jsUrl;
@@ -73,14 +73,16 @@ function getPlayerEndpoint(host, html) {
         js.match(/url\s*:\s*atob\(["']([^"']+)["']\)/i);
       if (m && m[1]) {
         const ep = decodeBase64(m[1]).trim();
+        const idx = m.index || 0;
+        const snip = js.slice(idx, idx + 220).replace(/\s+/g, " ");
         if (ep.indexOf("/") === 0) {
-          cachedEndpoint = { ep: ep, src: "js" };
+          cachedEndpoint = { ep: ep, src: "js", snip: snip };
           return cachedEndpoint;
         }
       }
-      return { ep: "/ftor", src: "no_atob" };
+      return { ep: "/ftor", src: "no_atob", snip: "" };
     })
-    .catch(function () { return { ep: "/ftor", src: "js_err" }; });
+    .catch(function () { return { ep: "/ftor", src: "js_err", snip: "" }; });
 }
 
 function decodeKodikLink(encoded) {
@@ -157,8 +159,8 @@ function getEpisodeLink(item, season, episode) {
   return base;
 }
 
-function postVideoInfo(host, path, body, referer) {
-  return fetch("https://" + host + path, {
+function postVideoInfo(url, body, referer, host) {
+  const opts = {
     method: "POST",
     headers: {
       "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -167,9 +169,10 @@ function postVideoInfo(host, path, body, referer) {
       "Origin": "https://" + host,
       "Referer": referer,
       "User-Agent": "Mozilla/5.0"
-    },
-    body: body
-  }).then(function (res) {
+    }
+  };
+  if (body) opts.body = body;
+  return fetch(url, opts).then(function (res) {
     return res.text().then(function (txt) {
       try {
         return { ok: true, status: res.status, data: JSON.parse(txt), raw: txt.slice(0, 80) };
@@ -246,9 +249,13 @@ function extractStream(item, season, episode) {
         "&bad_user=true&cdn_is_working=true&info=%7B%7D";
 
       return getPlayerEndpoint(playerHost, html).then(function (epInfo) {
-        return postVideoInfo(pd, epInfo.ep, body, fullUrl).then(function (r1) {
+        const basePostUrl = "https://" + pd + epInfo.ep;
+        return postVideoInfo(basePostUrl + "?" + body, null, fullUrl, pd).then(function (r1) {
           if (r1.data && r1.data.links) return r1;
-          return { err: "ep=" + epInfo.ep + "(" + epInfo.src + ") st=" + r1.status + " d=" + domain };
+          return postVideoInfo(basePostUrl, body, fullUrl, pd).then(function (r2) {
+            if (r2.data && r2.data.links) return r2;
+            return { err: "q=" + r1.status + " b=" + r2.status + " | " + epInfo.snip };
+          });
         });
       });
     })
