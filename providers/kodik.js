@@ -1,4 +1,4 @@
-let cachedToken = null;
+const KODIK_TOKEN = "b7cc4293ed475c4ad1fd599d114f4435";
 
 function debugStream(msg) {
   return [{
@@ -7,21 +7,6 @@ function debugStream(msg) {
     description: msg,
     url: "https://example.com/debug.m3u8"
   }];
-}
-
-function getKodikToken() {
-  if (cachedToken) return Promise.resolve(cachedToken);
-  return fetch("https://kodik-add.com/add-players.min.js?v=2")
-    .then(function (res) { return res.text(); })
-    .then(function (js) {
-      const m = js.match(/token\s*[:=]\s*["']([a-f0-9]{32})["']/i) ||
-                js.match(/["']([a-f0-9]{32})["']/i);
-      if (m && m[1]) {
-        cachedToken = m[1];
-        return cachedToken;
-      }
-      return null;
-    });
 }
 
 function decodeBase64(str) {
@@ -162,25 +147,21 @@ function extractStream(playerUrl, translationTitle, season, episode) {
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
-  return Promise.all([getIds(tmdbId), getKodikToken()])
-    .then(function (results) {
-      const ids = results[0];
-      const token = results[1];
-
-      if (!token) return debugStream("Не удалось получить токен Kodik");
+  return getIds(tmdbId)
+    .then(function (ids) {
       if (!ids.imdb && !ids.mal) {
         return debugStream("Нет ID для " + tmdbId + " / ARM: " + ids.raw);
       }
 
       const firstParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
-      return searchKodik(token, firstParam)
+      return searchKodik(KODIK_TOKEN, firstParam)
         .then(function (res) {
           if (res.data && res.data.results && res.data.results.length) {
             return { res: res, used: firstParam };
           }
           if (ids.mal && ids.imdb) {
             const fallbackParam = "imdb_id=" + ids.imdb;
-            return searchKodik(token, fallbackParam).then(function (fbRes) {
+            return searchKodik(KODIK_TOKEN, fallbackParam).then(function (fbRes) {
               return { res: fbRes, used: firstParam + " + " + fallbackParam };
             });
           }
@@ -189,7 +170,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         .then(function (wrap) {
           const data = wrap.res.data;
           if (data && data.error) {
-            return debugStream("Kodik: " + data.error + " [tok=" + token.slice(0, 6) + "]");
+            return debugStream("Kodik: " + data.error + " [tok=" + KODIK_TOKEN.slice(0, 6) + "]");
           }
           if (!data || !data.results || !data.results.length) {
             return debugStream("0 (" + wrap.used + ") HTTP " + wrap.res.status + ": " + wrap.res.raw);
@@ -219,7 +200,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         });
     })
     .catch(function (err) {
-      return debugStream("Сбой ARM/Token: " + (err && err.message ? err.message : err));
+      return debugStream("Сбой ARM: " + (err && err.message ? err.message : err));
     });
 }
 
