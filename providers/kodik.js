@@ -59,7 +59,7 @@ function getKodikToken() {
 function getPlayerEndpoint(host, html) {
   if (cachedEndpoint) return Promise.resolve(cachedEndpoint);
   const scriptMatch = html.match(/src=["']((?:https?:)?\/\/[^"']*\/assets\/js\/app\.[^"']+\.js[^"']*|\/assets\/js\/app\.[^"']+\.js[^"']*)["']/i);
-  if (!scriptMatch) return Promise.resolve({ ep: "/ftor", src: "no_js", snip: "" });
+  if (!scriptMatch) return Promise.resolve({ ep: "/ftor", snip: "no_js" });
 
   let jsUrl = scriptMatch[1];
   if (jsUrl.startsWith("//")) jsUrl = "https:" + jsUrl;
@@ -74,15 +74,15 @@ function getPlayerEndpoint(host, html) {
       if (m && m[1]) {
         const ep = decodeBase64(m[1]).trim();
         const idx = m.index || 0;
-        const snip = js.slice(idx, idx + 220).replace(/\s+/g, " ");
+        const snip = js.slice(Math.max(0, idx - 260), idx).replace(/\s+/g, " ");
         if (ep.indexOf("/") === 0) {
-          cachedEndpoint = { ep: ep, src: "js", snip: snip };
+          cachedEndpoint = { ep: ep, snip: snip };
           return cachedEndpoint;
         }
       }
-      return { ep: "/ftor", src: "no_atob", snip: "" };
+      return { ep: "/ftor", snip: "no_atob" };
     })
-    .catch(function () { return { ep: "/ftor", src: "js_err", snip: "" }; });
+    .catch(function () { return { ep: "/ftor", snip: "js_err" }; });
 }
 
 function decodeKodikLink(encoded) {
@@ -160,7 +160,7 @@ function getEpisodeLink(item, season, episode) {
 }
 
 function postVideoInfo(url, body, referer, host) {
-  const opts = {
+  return fetch(url, {
     method: "POST",
     headers: {
       "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -169,10 +169,9 @@ function postVideoInfo(url, body, referer, host) {
       "Origin": "https://" + host,
       "Referer": referer,
       "User-Agent": "Mozilla/5.0"
-    }
-  };
-  if (body) opts.body = body;
-  return fetch(url, opts).then(function (res) {
+    },
+    body: body
+  }).then(function (res) {
     return res.text().then(function (txt) {
       try {
         return { ok: true, status: res.status, data: JSON.parse(txt), raw: txt.slice(0, 80) };
@@ -200,12 +199,7 @@ function extractStream(item, season, episode) {
         try { params = JSON.parse(upMatch[1]); } catch (e) {}
       }
 
-      const domain = params.d || (html.match(/domain\s*=\s*["']([^"']+)["']/) || [])[1] || "";
-      const dSign = params.d_sign || (html.match(/d_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
       const pd = params.pd || (html.match(/pd\s*=\s*["']([^"']+)["']/) || [])[1] || playerHost;
-      const pdSign = params.pd_sign || (html.match(/pd_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
-      const ref = params.ref || (html.match(/ref\s*=\s*["']([^"']*)["']/) || [])[1] || "";
-      const refSign = params.ref_sign || (html.match(/ref_sign\s*=\s*["']([^"']+)["']/) || [])[1] || "";
 
       let type =
         (html.match(/videoInfo\.type\s*=\s*["']([^"']+)["']/) || [])[1] ||
@@ -236,26 +230,24 @@ function extractStream(item, season, episode) {
         return { err: "no_vinfo (url=" + fullUrl.slice(0, 60) + ")" };
       }
 
-      const body =
-        "d=" + encodeURIComponent(domain) +
-        "&d_sign=" + encodeURIComponent(dSign) +
-        "&pd=" + encodeURIComponent(pd) +
-        "&pd_sign=" + encodeURIComponent(pdSign) +
-        "&ref=" + encodeURIComponent(ref) +
-        "&ref_sign=" + encodeURIComponent(refSign) +
-        "&type=" + encodeURIComponent(type) +
-        "&hash=" + encodeURIComponent(hash) +
-        "&id=" + encodeURIComponent(id) +
-        "&bad_user=true&cdn_is_working=true&info=%7B%7D";
+      const payload = {};
+      Object.keys(params).forEach(function (k) { payload[k] = params[k]; });
+      payload.type = type;
+      payload.hash = hash;
+      payload.id = id;
+      payload.bad_user = false;
+      payload.cdn_is_working = true;
+      payload.info = "{}";
+
+      const body = Object.keys(payload).map(function (k) {
+        return encodeURIComponent(k) + "=" + encodeURIComponent(String(payload[k]));
+      }).join("&");
 
       return getPlayerEndpoint(playerHost, html).then(function (epInfo) {
         const basePostUrl = "https://" + pd + epInfo.ep;
-        return postVideoInfo(basePostUrl + "?" + body, null, fullUrl, pd).then(function (r1) {
+        return postVideoInfo(basePostUrl, body, fullUrl, pd).then(function (r1) {
           if (r1.data && r1.data.links) return r1;
-          return postVideoInfo(basePostUrl, body, fullUrl, pd).then(function (r2) {
-            if (r2.data && r2.data.links) return r2;
-            return { err: "q=" + r1.status + " b=" + r2.status + " | " + epInfo.snip };
-          });
+          return { err: "st=" + r1.status + " | " + epInfo.snip };
         });
       });
     })
