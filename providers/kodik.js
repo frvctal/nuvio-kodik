@@ -20,15 +20,27 @@ function decodeBase64(str) {
   return output;
 }
 
-// Расшифровка ссылок Kodik (ROT18 + Base64)
+// Расшифровка ссылок Kodik с автоподбором ROT-сдвига
 function decodeKodikLink(encoded) {
-  const rotated = encoded.replace(/[a-zA-Z]/g, function (c) {
-    const base = c <= "Z" ? 65 : 97;
-    return String.fromCharCode(((c.charCodeAt(0) - base + 18) % 26) + base);
-  });
-  let url = decodeBase64(rotated);
-  if (url.startsWith("//")) url = "https:" + url;
-  return url;
+  if (!encoded) return null;
+  if (encoded.startsWith("http") || encoded.startsWith("//")) {
+    return encoded.startsWith("//") ? "https:" + encoded : encoded;
+  }
+  for (let shift = 0; shift < 26; shift++) {
+    const rotated = encoded.replace(/[a-zA-Z]/g, function (c) {
+      const base = c <= "Z" ? 65 : 97;
+      return String.fromCharCode(((c.charCodeAt(0) - base + shift) % 26) + base);
+    });
+    const decoded = decodeBase64(rotated);
+    if (
+      decoded.indexOf(".m3u8") !== -1 ||
+      decoded.indexOf("//") === 0 ||
+      decoded.indexOf("http") === 0
+    ) {
+      return decoded.startsWith("//") ? "https:" + decoded : decoded;
+    }
+  }
+  return null;
 }
 
 // Получаем IMDb ID по TMDB ID без API-ключа (через открытый маппер ARM)
@@ -46,7 +58,8 @@ function getImdbId(tmdbId) {
 // Извлекаем прямую ссылку .m3u8 из страницы плеера Kodik
 function extractStream(playerUrl, translationTitle, season, episode) {
   const fullUrl = playerUrl.startsWith("//") ? "https:" + playerUrl : playerUrl;
-  const urlWithEp = season && episode ? `${fullUrl}?season=${season}&episode=${episode}` : fullUrl;
+  const urlWithEp =
+    season && episode ? `${fullUrl}?season=${season}&episode=${episode}` : fullUrl;
 
   return fetch(urlWithEp, {
     headers: { "User-Agent": "Mozilla/5.0" }
@@ -63,7 +76,7 @@ function extractStream(playerUrl, translationTitle, season, episode) {
       const hash = (html.match(/videoInfo\.hash\s*=\s*'([^']+)'/) || [])[1];
       const id = (html.match(/videoInfo\.id\s*=\s*'([^']+)'/) || [])[1];
 
-      if (!type || !hash || !id) return null;
+      if (!type || !hash || !id || !pd) return null;
 
       const body =
         `d=${encodeURIComponent(domain)}&d_sign=${encodeURIComponent(dSign)}` +
@@ -90,6 +103,7 @@ function extractStream(playerUrl, translationTitle, season, episode) {
       const bestQuality = qualities[0];
       const encodedSrc = data.links[bestQuality][0].src;
       const streamUrl = decodeKodikLink(encodedSrc);
+      if (!streamUrl) return null;
 
       return {
         name: `Kodik ${bestQuality}p`,
@@ -106,8 +120,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
   return getImdbId(tmdbId)
     .then((imdbId) => {
       if (!imdbId) return [];
-      const apiUrl = `https://kodikapi.com/search?token=${KODIK_TOKEN}&imdb_id=${imdbId}&with_episodes=true`;
-      return fetch(apiUrl)
+      const apiUrl = `https://kodik-api.com/search?token=${KODIK_TOKEN}&imdb_id=${imdbId}&with_episodes=true`;
+      return fetch(apiUrl, { method: "POST" })
         .then((res) => res.json())
         .then((data) => {
           if (!data || !data.results || !data.results.length) return [];
