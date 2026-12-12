@@ -77,6 +77,11 @@ function getIds(tmdbId) {
     });
 }
 
+function searchKodik(token, idParam) {
+  const url = "https://kodikapi.com/search?token=" + encodeURIComponent(token) + "&" + idParam + "&with_episodes=true";
+  return fetch(url, { method: "POST" }).then(function (res) { return res.json(); });
+}
+
 function extractStream(playerUrl, translationTitle, season, episode) {
   const fullUrl = playerUrl.startsWith("//") ? "https:" + playerUrl : playerUrl;
   const urlWithEp = season && episode ? fullUrl + "?season=" + season + "&episode=" + episode : fullUrl;
@@ -144,28 +149,32 @@ function getStreams(tmdbId, mediaType, season, episode) {
       const ids = results[0];
       const token = results[1];
 
-      if (!token) {
-        return debugStream("Не удалось получить токен Kodik");
-      }
+      if (!token) return debugStream("Не удалось получить токен Kodik");
       if (!ids.imdb && !ids.mal) {
         return debugStream("Нет ID для TMDB=" + tmdbId + " / ARM: " + ids.raw);
       }
 
-      const idParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
-      const body = "token=" + encodeURIComponent(token) + "&" + idParam + "&with_episodes=true";
-
-      return fetch("https://kodikapi.com/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body
-      })
-        .then(function (res) { return res.json(); })
+      const firstParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
+      return searchKodik(token, firstParam)
         .then(function (data) {
+          if (data && data.results && data.results.length) {
+            return { data: data, used: firstParam };
+          }
+          if (ids.mal && ids.imdb) {
+            const fallbackParam = "imdb_id=" + ids.imdb;
+            return searchKodik(token, fallbackParam).then(function (fbData) {
+              return { data: fbData, used: firstParam + " + " + fallbackParam };
+            });
+          }
+          return { data: data, used: firstParam };
+        })
+        .then(function (res) {
+          const data = res.data;
           if (data && data.error) {
-            return debugStream("Kodik: " + data.error + " [tok=" + token.slice(0, 8) + "(" + token.length + ")]");
+            return debugStream("Kodik: " + data.error);
           }
           if (!data || !data.results || !data.results.length) {
-            return debugStream("Kodik вернул 0 для " + idParam);
+            return debugStream("Kodik вернул 0 для " + res.used);
           }
 
           let items = data.results.filter(function (item) {
@@ -182,7 +191,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
           return Promise.all(tasks).then(function (streams) {
             const valid = streams.filter(Boolean);
             if (!valid.length) {
-              return debugStream("Найдено " + items.length + " озв. (" + idParam + "), но нет m3u8");
+              return debugStream("Найдено " + items.length + " озв. (" + res.used + "), но нет m3u8");
             }
             return valid;
           });
