@@ -1,4 +1,4 @@
-const KODIK_TOKEN = "447d179e875efe44217f20d1ee2146be";
+let cachedToken = null;
 
 function debugStream(msg) {
   return [{
@@ -7,6 +7,20 @@ function debugStream(msg) {
     description: msg,
     url: "https://example.com/debug.m3u8"
   }];
+}
+
+function getKodikToken() {
+  if (cachedToken) return Promise.resolve(cachedToken);
+  return fetch("https://kodik-add.com/add-players.min.js?v=2")
+    .then(function (res) { return res.text(); })
+    .then(function (js) {
+      const m = js.match(/token\s*[:=]\s*["']([a-zA-Z0-9]{20,})["']/);
+      if (m && m[1]) {
+        cachedToken = m[1];
+        return cachedToken;
+      }
+      return null;
+    });
 }
 
 function decodeBase64(str) {
@@ -124,14 +138,20 @@ function extractStream(playerUrl, translationTitle, season, episode) {
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
-  return getIds(tmdbId)
-    .then(function (ids) {
+  return Promise.all([getIds(tmdbId), getKodikToken()])
+    .then(function (results) {
+      const ids = results[0];
+      const token = results[1];
+
+      if (!token) {
+        return debugStream("Не удалось получить токен Kodik");
+      }
       if (!ids.imdb && !ids.mal) {
         return debugStream("Нет ID для TMDB=" + tmdbId + " / ARM: " + ids.raw);
       }
 
       const idParam = ids.mal ? "shikimori_id=" + ids.mal : "imdb_id=" + ids.imdb;
-      const apiUrl = "https://kodik-api.com/search?token=" + KODIK_TOKEN + "&" + idParam + "&with_episodes=true";
+      const apiUrl = "https://kodik-api.com/search?token=" + token + "&" + idParam + "&with_episodes=true";
 
       return fetch(apiUrl, { method: "POST" })
         .then(function (res) { return res.json(); })
@@ -167,7 +187,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         });
     })
     .catch(function (err) {
-      return debugStream("Сбой ARM: " + (err && err.message ? err.message : err));
+      return debugStream("Сбой ARM/Token: " + (err && err.message ? err.message : err));
     });
 }
 
