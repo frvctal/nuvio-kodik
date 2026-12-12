@@ -124,30 +124,47 @@ function getKitsuFallbackMal(kitsuId) {
     .catch(function () { return null; });
 }
 
+function parseArmList(data, fallbackImdb) {
+  const list = Array.isArray(data) ? data : (data ? [data] : []);
+  let imdb = fallbackImdb || null;
+  const malList = [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
+    if (list[i] && list[i].myanimelist && malList.indexOf(Number(list[i].myanimelist)) === -1) {
+      malList.push(Number(list[i].myanimelist));
+    }
+  }
+  return { imdb: imdb, malList: malList };
+}
+
 function getIds(rawId) {
   const strId = String(rawId || "").trim();
-  const isKitsu = strId.indexOf("kitsu:") === 0;
-  const isImdb = strId.indexOf("tt") === 0;
 
-  if (isKitsu) {
+  if (strId.indexOf("mal:") === 0) {
+    const malId = Number(strId.split(":")[1]);
+    return Promise.resolve({ imdb: null, malList: malId ? [malId] : [] });
+  }
+
+  if (strId.indexOf("anilist:") === 0) {
+    const alId = strId.split(":")[1];
+    if (!alId) return Promise.resolve({ imdb: null, malList: [] });
+    return fetch("https://arm.haglund.dev/api/v2/anilist?id=" + encodeURIComponent(alId))
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) { return parseArmList(data, null); })
+      .catch(function () { return { imdb: null, malList: [] }; });
+  }
+
+  if (strId.indexOf("kitsu:") === 0) {
     const kitsuId = strId.split(":")[1];
     if (!kitsuId) return Promise.resolve({ imdb: null, malList: [] });
 
     return fetch("https://arm.haglund.dev/api/v2/kitsu?id=" + encodeURIComponent(kitsuId))
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (data) {
-        const list = Array.isArray(data) ? data : (data ? [data] : []);
-        let imdb = null;
-        const malList = [];
-        for (let i = 0; i < list.length; i++) {
-          if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
-          if (list[i] && list[i].myanimelist && malList.indexOf(Number(list[i].myanimelist)) === -1) {
-            malList.push(Number(list[i].myanimelist));
-          }
-        }
-        if (malList.length) return { imdb: imdb, malList: malList };
+        const parsed = parseArmList(data, null);
+        if (parsed.malList.length) return parsed;
         return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
-          return { imdb: imdb, malList: fallbackMal ? [fallbackMal] : [] };
+          return { imdb: parsed.imdb, malList: fallbackMal ? [fallbackMal] : [] };
         });
       })
       .catch(function () {
@@ -157,6 +174,7 @@ function getIds(rawId) {
       });
   }
 
+  const isImdb = strId.indexOf("tt") === 0;
   const url = isImdb
     ? "https://arm.haglund.dev/api/v2/imdb?id=" + encodeURIComponent(strId)
     : "https://arm.haglund.dev/api/v2/themoviedb?id=" + encodeURIComponent(strId);
@@ -167,16 +185,7 @@ function getIds(rawId) {
       return res.json();
     })
     .then(function (data) {
-      const list = Array.isArray(data) ? data : (data ? [data] : []);
-      let imdb = isImdb ? strId : null;
-      const malList = [];
-      for (let i = 0; i < list.length; i++) {
-        if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
-        if (list[i] && list[i].myanimelist && malList.indexOf(Number(list[i].myanimelist)) === -1) {
-          malList.push(Number(list[i].myanimelist));
-        }
-      }
-      return { imdb: imdb, malList: malList };
+      return parseArmList(data, isImdb ? strId : null);
     })
     .catch(function () {
       return { imdb: null, malList: [] };
@@ -240,8 +249,12 @@ function isMultiEpisodeSeries(results) {
   return results.some(function (r) {
     if (r.episodes_count && Number(r.episodes_count) > 1) return true;
     if (r.last_episode && Number(r.last_episode) > 1) return true;
-    if (r.seasons && r.seasons["1"] && r.seasons["1"].episodes) {
-      return Object.keys(r.seasons["1"].episodes).length > 1;
+    if (r.seasons) {
+      const sKeys = Object.keys(r.seasons);
+      for (let i = 0; i < sKeys.length; i++) {
+        const sObj = r.seasons[sKeys[i]];
+        if (sObj && sObj.episodes && Object.keys(sObj.episodes).length > 1) return true;
+      }
     }
     return false;
   });
@@ -295,7 +308,6 @@ function normalizePrefix(str) {
     .replace(/[^a-z0-9а-яё]+/gi, "");
 }
 
-// Ищем все сезоны франшизы одним запросом с limit=100 и сортируем хронологически
 function resolveSeasonViaTitle(token, sampleItems, targetSeason) {
   if (!sampleItems || !sampleItems.length) return Promise.resolve([]);
   const sample = sampleItems[0];
@@ -311,7 +323,6 @@ function resolveSeasonViaTitle(token, sampleItems, targetSeason) {
       const results = (d && d.results) || [];
       if (!results.length) return [];
 
-      // Оставляем только тайтлы, чьё название начинается с базового имени франшизы
       const filtered = results.filter(function (r) {
         if (!normPrefix || normPrefix.length < 3) return true;
         const candOrig = normalizePrefix(r.title_orig);
@@ -330,7 +341,12 @@ function resolveSeasonViaTitle(token, sampleItems, targetSeason) {
 
 function getEpisodeLink(item, season, episode) {
   if (item.seasons) {
-    const sObj = item.seasons[String(season)];
+    const sKeys = Object.keys(item.seasons);
+    let sObj = item.seasons[String(season)];
+    // В Kodik отдельные сезоны-сиквелы (Ten, Ketsu и др.) часто лежат под ключом "2" или "3", а не "1"
+    if (!sObj && sKeys.length === 1) {
+      sObj = item.seasons[sKeys[0]];
+    }
     if (sObj && sObj.episodes) {
       const epVal = sObj.episodes[String(episode)];
       if (typeof epVal === "string") return epVal;
@@ -484,7 +500,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
   let effEpisode = Number(episode) || 1;
   const strRaw = String(tmdbId || "").trim();
 
-  if (strRaw.indexOf("kitsu:") === 0) {
+  if (strRaw.indexOf("kitsu:") === 0 || strRaw.indexOf("mal:") === 0 || strRaw.indexOf("anilist:") === 0) {
     const kParts = strRaw.split(":");
     if (kParts.length >= 3 && !episode) {
       effSeason = 1;
@@ -507,7 +523,6 @@ function getStreams(tmdbId, mediaType, season, episode) {
         return initialPromise.then(function (allResults) {
           if (!allResults || !allResults.length) return [];
 
-          // 1) Если внутри самой карточки Kodik есть seasons["2"], seasons["3"], seasons["4"]...
           const directSeasonItems = allResults.filter(function (item) {
             return Boolean(getEpisodeLink(item, effSeason, effEpisode));
           });
@@ -515,7 +530,6 @@ function getStreams(tmdbId, mediaType, season, episode) {
             return resolveItemsToStreams(directSeasonItems, effSeason, effEpisode);
           }
 
-          // 2) Группируем по сезонам (без 1-серийных OVA) и сортируем хронологически
           const seasonGroups = groupAndSortSeries(allResults);
 
           if (effSeason === 1) {
@@ -527,7 +541,6 @@ function getStreams(tmdbId, mediaType, season, episode) {
             return resolveItemsToStreams(seasonGroups[effSeason - 1].items, 1, effEpisode);
           }
 
-          // 3) Догружаем все сезоны франшизы одним запросом по названию с limit=100
           const baseItems = seasonGroups.length ? seasonGroups[0].items : allResults;
           return resolveSeasonViaTitle(token, baseItems, effSeason).then(function (titleResults) {
             return resolveItemsToStreams(titleResults, 1, effEpisode);
