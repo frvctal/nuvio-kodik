@@ -1,9 +1,10 @@
 let cachedToken = null;
 let cachedEndpoint = null;
 
-// Впиши сюда часть названия своей основной студии (в нижнем регистре),
-// чтобы она всегда была первой для автовыбора и Binge на Apple TV. Например: "anilibria"
+// Опционально: впиши часть названия любимой студии в нижнем регистре (например, "anilibria"),
+// чтобы она всегда стояла первой в списке
 const MY_STUDIO = "";
+const ONLY_MY_STUDIO = false;
 
 const PREFERRED_STUDIOS = [
   "anidub",
@@ -473,10 +474,15 @@ function extractStream(item, season, episode) {
       return {
         id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId),
         provider: "Kodik RU",
-        name: "Kodik " + bestQuality + "p • " + translationTitle,
-        title: animeTitle ? ("🎙 " + translationTitle + " • " + animeTitle) : ("🎙 " + translationTitle),
+        name: "Kodik RU",
+        title: "🎙 " + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
         url: streamUrl,
-        quality: bestQuality + "p"
+        quality: bestQuality + "p",
+        headers: {
+          "Referer": "https://" + playerHost + "/",
+          "Origin": "https://" + playerHost,
+          "User-Agent": "Mozilla/5.0"
+        }
       };
     })
     .catch(function () { return null; });
@@ -485,10 +491,18 @@ function extractStream(item, season, episode) {
 function resolveItemsToStreams(items, targetSeason, targetEpisode) {
   if (!items || !items.length) return Promise.resolve([]);
 
-  const valid = items.filter(function (item) {
+  let valid = items.filter(function (item) {
     return Boolean(getEpisodeLink(item, targetSeason, targetEpisode));
   });
   if (!valid.length) return Promise.resolve([]);
+
+  if (MY_STUDIO && ONLY_MY_STUDIO) {
+    const onlyMy = valid.filter(function (item) {
+      const t = ((item.translation && item.translation.title) || "").toLowerCase();
+      return t.indexOf(MY_STUDIO.toLowerCase()) !== -1;
+    });
+    if (onlyMy.length) valid = onlyMy;
+  }
 
   valid.sort(function (a, b) {
     return studioScore(b) - studioScore(a);
