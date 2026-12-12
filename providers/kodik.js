@@ -1,6 +1,10 @@
 let cachedToken = null;
 let cachedEndpoint = null;
 
+// Впиши сюда часть названия своей основной студии (в нижнем регистре),
+// чтобы она всегда была первой для автовыбора и Binge на Apple TV. Например: "anilibria"
+const MY_STUDIO = "";
+
 const PREFERRED_STUDIOS = [
   "anidub",
   "anilibria",
@@ -343,7 +347,6 @@ function getEpisodeLink(item, season, episode) {
   if (item.seasons) {
     const sKeys = Object.keys(item.seasons);
     let sObj = item.seasons[String(season)];
-    // В Kodik отдельные сезоны-сиквелы (Ten, Ketsu и др.) часто лежат под ключом "2" или "3", а не "1"
     if (!sObj && sKeys.length === 1) {
       sObj = item.seasons[sKeys[0]];
     }
@@ -379,6 +382,9 @@ function postVideoInfo(url, body, referer, host) {
 
 function studioScore(item) {
   const title = ((item.translation && item.translation.title) || "").toLowerCase();
+  if (MY_STUDIO && title.indexOf(MY_STUDIO.toLowerCase()) !== -1) {
+    return 1000;
+  }
   for (let i = 0; i < PREFERRED_STUDIOS.length; i++) {
     if (title.indexOf(PREFERRED_STUDIOS[i]) !== -1) {
       return PREFERRED_STUDIOS.length - i;
@@ -389,6 +395,7 @@ function studioScore(item) {
 
 function extractStream(item, season, episode) {
   const translationTitle = (item.translation && item.translation.title) || "Озвучка";
+  const transId = (item.translation && item.translation.id) || translationTitle;
   const animeTitle = item.title || "";
   const rawLink = getEpisodeLink(item, season, episode);
   if (!rawLink) return Promise.resolve(null);
@@ -464,6 +471,8 @@ function extractStream(item, season, episode) {
       if (!streamUrl) return null;
 
       return {
+        id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId),
+        provider: "Kodik RU",
         name: "Kodik " + bestQuality + "p • " + translationTitle,
         title: animeTitle ? ("🎙 " + translationTitle + " • " + animeTitle) : ("🎙 " + translationTitle),
         url: streamUrl,
