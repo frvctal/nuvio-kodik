@@ -126,12 +126,14 @@ function getEpisodeLink(item, season, episode) {
   return base;
 }
 
-function postVideoInfo(host, path, body) {
+function postVideoInfo(host, path, body, referer) {
   return fetch("https://" + host + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       "X-Requested-With": "XMLHttpRequest",
+      "Origin": "https://" + host,
+      "Referer": referer,
       "User-Agent": "Mozilla/5.0"
     },
     body: body
@@ -158,7 +160,7 @@ function extractStream(item, season, episode) {
     .then(function (res) { return res.text(); })
     .then(function (html) {
       let params = {};
-      const upMatch = html.match(/urlParams\s*=\s*['"](\{[^'"]+\})['"]/);
+      const upMatch = html.match(/urlParams\s*=\s*'(\{[^']+\})'/) || html.match(/urlParams\s*=\s*"(\{[^"]+\})"/);
       if (upMatch) {
         try { params = JSON.parse(upMatch[1]); } catch (e) {}
       }
@@ -201,12 +203,9 @@ function extractStream(item, season, episode) {
         "&id=" + encodeURIComponent(id) +
         "&bad_user=false&cdn_is_working=true";
 
-      return postVideoInfo(pd, "/ftor", body).then(function (r1) {
+      return postVideoInfo(pd, "/ftor", body, fullUrl).then(function (r1) {
         if (r1.data && r1.data.links) return r1;
-        return postVideoInfo(pd, "/gvi", body).then(function (r2) {
-          if (r2.data && r2.data.links) return r2;
-          return { err: "ftor=" + r1.status + " gvi=" + r2.status + " (" + r2.raw + ")" };
-        });
+        return { err: "ftor=" + r1.status + " ds=" + dSign.length + " (" + r1.raw + ")" };
       });
     })
     .then(function (res) {
