@@ -3,7 +3,7 @@ let cachedEndpoint = null;
 
 const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 
-// Опционально: впиши часть названия любимой студии в нижнем регистре (например, "anilibria"),
+// Опционально: впиши часть названия нужной студии в нижнем регистре (например, "anilibria" или "студийная банда"),
 // чтобы она всегда стояла первой в списке
 const MY_STUDIO = "";
 const ONLY_MY_STUDIO = false;
@@ -97,10 +97,17 @@ function getPlayerEndpoint(host, html) {
     .catch(function () { return "/ftor"; });
 }
 
+function normalizeHttps(url) {
+  if (!url) return null;
+  if (url.startsWith("//")) return "https:" + url;
+  if (url.startsWith("http://")) return "https://" + url.slice(7);
+  return url;
+}
+
 function decodeKodikLink(encoded) {
   if (!encoded) return null;
   if (encoded.startsWith("http") || encoded.startsWith("//")) {
-    return encoded.startsWith("//") ? "https:" + encoded : encoded;
+    return normalizeHttps(encoded);
   }
   for (let shift = 0; shift < 26; shift++) {
     const rotated = encoded.replace(/[a-zA-Z]/g, function (c) {
@@ -109,7 +116,7 @@ function decodeKodikLink(encoded) {
     });
     const decoded = decodeBase64(rotated);
     if (decoded.indexOf(".m3u8") !== -1 || decoded.indexOf("//") === 0 || decoded.indexOf("http") === 0) {
-      return decoded.startsWith("//") ? "https:" + decoded : decoded;
+      return normalizeHttps(decoded);
     }
   }
   return null;
@@ -403,7 +410,7 @@ function extractStream(item, season, episode) {
   const rawLink = getEpisodeLink(item, season, episode);
   if (!rawLink) return Promise.resolve(null);
 
-  const fullUrl = rawLink.startsWith("//") ? "https:" + rawLink : rawLink;
+  const fullUrl = normalizeHttps(rawLink);
   const hostMatch = fullUrl.match(/^https?:\/\/([^\/]+)/);
   const playerHost = hostMatch ? hostMatch[1] : "kodikplayer.com";
   const urlParts = fullUrl.match(/\/(seria|video)\/(\d+)\/([a-f0-9]+)/i);
@@ -473,26 +480,13 @@ function extractStream(item, season, episode) {
       const streamUrl = decodeKodikLink(encodedSrc);
       if (!streamUrl) return null;
 
-      const reqHeaders = {
-        "Referer": "https://" + playerHost + "/",
-        "Origin": "https://" + playerHost,
-        "User-Agent": USER_AGENT
-      };
-
       return {
         id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId),
         provider: "Kodik RU",
         name: "Kodik RU",
         title: "🎙 " + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
         url: streamUrl,
-        quality: bestQuality + "p",
-        headers: reqHeaders,
-        behaviorHints: {
-          notWebReady: true,
-          proxyHeaders: {
-            request: reqHeaders
-          }
-        }
+        quality: bestQuality + "p"
       };
     })
     .catch(function () { return null; });
