@@ -1,6 +1,8 @@
 let cachedToken = null;
 let cachedEndpoint = null;
 
+const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
 // Опционально: впиши часть названия любимой студии в нижнем регистре (например, "anilibria"),
 // чтобы она всегда стояла первой в списке
 const MY_STUDIO = "";
@@ -77,7 +79,7 @@ function getPlayerEndpoint(host, html) {
   if (jsUrl.startsWith("//")) jsUrl = "https:" + jsUrl;
   else if (jsUrl.startsWith("/")) jsUrl = "https://" + host + jsUrl;
 
-  return fetch(jsUrl, { headers: { "User-Agent": "Mozilla/5.0" } })
+  return fetch(jsUrl, { headers: { "User-Agent": USER_AGENT } })
     .then(function (res) { return res.text(); })
     .then(function (js) {
       const m =
@@ -373,7 +375,7 @@ function postVideoInfo(url, body, referer, host) {
       "X-Requested-With": "XMLHttpRequest",
       "Origin": "https://" + host,
       "Referer": referer,
-      "User-Agent": "Mozilla/5.0"
+      "User-Agent": USER_AGENT
     },
     body: body
   })
@@ -406,7 +408,7 @@ function extractStream(item, season, episode) {
   const playerHost = hostMatch ? hostMatch[1] : "kodikplayer.com";
   const urlParts = fullUrl.match(/\/(seria|video)\/(\d+)\/([a-f0-9]+)/i);
 
-  return fetch(fullUrl, { headers: { "User-Agent": "Mozilla/5.0" } })
+  return fetch(fullUrl, { headers: { "User-Agent": USER_AGENT } })
     .then(function (res) { return res.text(); })
     .then(function (html) {
       let params = {};
@@ -471,6 +473,12 @@ function extractStream(item, season, episode) {
       const streamUrl = decodeKodikLink(encodedSrc);
       if (!streamUrl) return null;
 
+      const reqHeaders = {
+        "Referer": "https://" + playerHost + "/",
+        "Origin": "https://" + playerHost,
+        "User-Agent": USER_AGENT
+      };
+
       return {
         id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId),
         provider: "Kodik RU",
@@ -478,10 +486,12 @@ function extractStream(item, season, episode) {
         title: "🎙 " + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
         url: streamUrl,
         quality: bestQuality + "p",
-        headers: {
-          "Referer": "https://" + playerHost + "/",
-          "Origin": "https://" + playerHost,
-          "User-Agent": "Mozilla/5.0"
+        headers: reqHeaders,
+        behaviorHints: {
+          notWebReady: true,
+          proxyHeaders: {
+            request: reqHeaders
+          }
         }
       };
     })
