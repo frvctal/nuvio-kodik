@@ -58,10 +58,14 @@ function getKodikToken() {
 
 function getPlayerEndpoint(host, html) {
   if (cachedEndpoint) return Promise.resolve(cachedEndpoint);
-  const scriptMatch = html.match(/src=["'](\/assets\/js\/app\.[^"']+\.js[^"']*)["']/i);
-  if (!scriptMatch) return Promise.resolve("/ftor");
+  const scriptMatch = html.match(/src=["']((?:https?:)?\/\/[^"']*\/assets\/js\/app\.[^"']+\.js[^"']*|\/assets\/js\/app\.[^"']+\.js[^"']*)["']/i);
+  if (!scriptMatch) return Promise.resolve({ ep: "/ftor", src: "no_js" });
 
-  return fetch("https://" + host + scriptMatch[1], { headers: { "User-Agent": "Mozilla/5.0" } })
+  let jsUrl = scriptMatch[1];
+  if (jsUrl.startsWith("//")) jsUrl = "https:" + jsUrl;
+  else if (jsUrl.startsWith("/")) jsUrl = "https://" + host + jsUrl;
+
+  return fetch(jsUrl, { headers: { "User-Agent": "Mozilla/5.0" } })
     .then(function (res) { return res.text(); })
     .then(function (js) {
       const m =
@@ -70,13 +74,13 @@ function getPlayerEndpoint(host, html) {
       if (m && m[1]) {
         const ep = decodeBase64(m[1]).trim();
         if (ep.indexOf("/") === 0) {
-          cachedEndpoint = ep;
-          return ep;
+          cachedEndpoint = { ep: ep, src: "js" };
+          return cachedEndpoint;
         }
       }
-      return "/ftor";
+      return { ep: "/ftor", src: "no_atob" };
     })
-    .catch(function () { return "/ftor"; });
+    .catch(function () { return { ep: "/ftor", src: "js_err" }; });
 }
 
 function decodeKodikLink(encoded) {
@@ -157,6 +161,7 @@ function postVideoInfo(host, path, body, referer) {
   return fetch("https://" + host + path, {
     method: "POST",
     headers: {
+      "Accept": "application/json, text/javascript, */*; q=0.01",
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With": "XMLHttpRequest",
       "Origin": "https://" + host,
@@ -240,10 +245,10 @@ function extractStream(item, season, episode) {
         "&id=" + encodeURIComponent(id) +
         "&bad_user=true&cdn_is_working=true&info=%7B%7D";
 
-      return getPlayerEndpoint(playerHost, html).then(function (endpoint) {
-        return postVideoInfo(pd, endpoint, body, fullUrl).then(function (r1) {
+      return getPlayerEndpoint(playerHost, html).then(function (epInfo) {
+        return postVideoInfo(pd, epInfo.ep, body, fullUrl).then(function (r1) {
           if (r1.data && r1.data.links) return r1;
-          return { err: "ep=" + endpoint + " st=" + r1.status + " d=" + domain + " h=" + hash.length };
+          return { err: "ep=" + epInfo.ep + "(" + epInfo.src + ") st=" + r1.status + " d=" + domain };
         });
       });
     })
