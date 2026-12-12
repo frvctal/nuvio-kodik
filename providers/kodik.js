@@ -1,4 +1,5 @@
 let cachedToken = null;
+let cachedEndpoint = null;
 
 function debugStream(msg) {
   return [{
@@ -53,6 +54,29 @@ function getKodikToken() {
       }
       return null;
     });
+}
+
+function getPlayerEndpoint(host, html) {
+  if (cachedEndpoint) return Promise.resolve(cachedEndpoint);
+  const scriptMatch = html.match(/src=["'](\/assets\/js\/app\.[^"']+\.js[^"']*)["']/i);
+  if (!scriptMatch) return Promise.resolve("/ftor");
+
+  return fetch("https://" + host + scriptMatch[1], { headers: { "User-Agent": "Mozilla/5.0" } })
+    .then(function (res) { return res.text(); })
+    .then(function (js) {
+      const m =
+        js.match(/type\s*:\s*["']POST["']\s*,\s*url\s*:\s*atob\(["']([^"']+)["']\)/i) ||
+        js.match(/url\s*:\s*atob\(["']([^"']+)["']\)/i);
+      if (m && m[1]) {
+        const ep = decodeBase64(m[1]).trim();
+        if (ep.indexOf("/") === 0) {
+          cachedEndpoint = ep;
+          return ep;
+        }
+      }
+      return "/ftor";
+    })
+    .catch(function () { return "/ftor"; });
 }
 
 function decodeKodikLink(encoded) {
@@ -216,9 +240,11 @@ function extractStream(item, season, episode) {
         "&id=" + encodeURIComponent(id) +
         "&bad_user=true&cdn_is_working=true&info=%7B%7D";
 
-      return postVideoInfo(pd, "/ftor", body, fullUrl).then(function (r1) {
-        if (r1.data && r1.data.links) return r1;
-        return { err: "ftor=" + r1.status + " t=" + type + " id=" + id + " pd=" + pd + " pds=" + pdSign.length };
+      return getPlayerEndpoint(playerHost, html).then(function (endpoint) {
+        return postVideoInfo(pd, endpoint, body, fullUrl).then(function (r1) {
+          if (r1.data && r1.data.links) return r1;
+          return { err: "ep=" + endpoint + " st=" + r1.status + " d=" + domain + " h=" + hash.length };
+        });
       });
     })
     .then(function (res) {
