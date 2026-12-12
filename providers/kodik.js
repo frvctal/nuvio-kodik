@@ -2,8 +2,9 @@ const KODIK_TOKEN = "447d179e875efe44217f20d1ee2146be";
 
 function debugStream(msg) {
   return [{
-    name: "Kodik DEBUG",
+    name: "DBG: " + msg,
     title: msg,
+    description: msg,
     url: "https://example.com/debug.m3u8"
   }];
 }
@@ -107,7 +108,7 @@ function extractStream(playerUrl, translationTitle, season, episode) {
       if (!streamUrl) return null;
 
       return {
-        name: `Kodik ${bestQuality}p`,
+        name: `Kodik ${bestQuality}p • ${translationTitle}`,
         title: `🎙 ${translationTitle}`,
         url: streamUrl,
         quality: `${bestQuality}p`
@@ -132,7 +133,6 @@ function getStreams(tmdbId, mediaType, season, episode) {
             return debugStream(`Kodik вернул 0 результатов для ${imdbId}`);
           }
 
-          // Сначала ищем точный сезон; если пусто — берём все найденные варианты
           let items = data.results.filter(
             (item) => !item.last_season || Number(item.last_season) === Number(season)
           );
