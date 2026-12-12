@@ -183,72 +183,116 @@ function getIds(rawId) {
     });
 }
 
-function searchKodik(token, idParam) {
+function searchKodik(token, queryParams) {
   const url =
     "https://kodik-api.com/search?token=" + encodeURIComponent(token) +
-    "&" + idParam +
-    "&types=anime,anime-serial&with_episodes=true";
+    "&" + queryParams +
+    "&with_episodes=true";
 
   return fetch(url, { method: "POST" })
     .then(function (res) { return res.json(); })
     .catch(function () { return null; });
 }
 
-function searchAllMal(token, malList) {
-  const capped = malList.slice(0, 6);
-  const requests = capped.map(function (malId) {
-    return searchKodik(token, "shikimori_id=" + encodeURIComponent(String(malId)));
-  });
-
-  return Promise.all(requests).then(function (responses) {
-    const merged = [];
-    const seen = {};
-    let hasAuthError = false;
-
-    for (let i = 0; i < responses.length; i++) {
-      const data = responses[i];
-      if (!data) continue;
-      if (data.error) {
-        hasAuthError = true;
-        continue;
-      }
-      if (data.results && data.results.length) {
-        for (let j = 0; j < data.results.length; j++) {
-          const item = data.results[j];
-          const key = item.id || (String(item.shikimori_id) + "_" + String(item.translation && item.translation.id));
-          if (!seen[key]) {
-            seen[key] = true;
-            merged.push(item);
+function getNextSequelMal(malId) {
+  return fetch("https://api.jikan.moe/v4/anime/" + encodeURIComponent(String(malId)) + "/relations")
+    .then(function (res) { return res.ok ? res.json() : null; })
+    .then(function (json) {
+      const rels = (json && json.data) || [];
+      for (let i = 0; i < rels.length; i++) {
+        if (rels[i] && rels[i].relation === "Sequel" && Array.isArray(rels[i].entry)) {
+          for (let j = 0; j < rels[i].entry.length; j++) {
+            const e = rels[i].entry[j];
+            if (e && e.type === "anime" && e.mal_id) {
+              return Number(e.mal_id);
+            }
           }
         }
       }
-    }
+      return null;
+    })
+    .catch(function () { return null; });
+}
 
-    if (!merged.length && hasAuthError) {
-      cachedToken = null;
-    }
+// Идём по цепочке сиквелов (Season 1 -> Season 2 -> Season 3), пропуская полнометражки между сезонами
+function resolveSeasonViaSequels(token, startMalId, targetSeason) {
+  let currentMal = Number(startMalId);
+  let tvSeasonsFound = 1;
+  let guard = 0;
 
-    return merged;
-  });
+  function step() {
+    if (tvSeasonsFound >= targetSeason) {
+      return searchKodik(token, "shikimori_id=" + currentMal + "&types=anime,anime-serial")
+        .then(function (d) { return (d && d.results) || []; });
+    }
+    if (guard++ >= 8 || !currentMal) return Promise.resolve([]);
+
+    return getNextSequelMal(currentMal).then(function (nextMal) {
+      if (!nextMal) return [];
+      currentMal = nextMal;
+      return searchKodik(token, "shikimori_id=" + currentMal + "&types=anime,anime-serial")
+        .then(function (d) {
+          const res = (d && d.results) || [];
+          const isSeries = res.some(function (r) {
+            return r.type === "anime-serial" || (r.episodes_count && Number(r.episodes_count) > 1);
+          });
+          if (isSeries || !res.length) {
+            tvSeasonsFound++;
+          }
+          return step();
+        });
+    });
+  }
+
+  return step();
+}
+
+// Запасной поиск по базовому названию из 1-го сезона, если Jikan не ответил
+function resolveSeasonViaTitle(token, season1Results, targetSeason) {
+  if (!season1Results || !season1Results.length) return Promise.resolve([]);
+  const sample = season1Results[0];
+  const rawTitle = sample.title_orig || sample.title || "";
+  const baseTitle = rawTitle.split(":")[0].replace(/\s+(1|I|Season\s*1)$/i, "").trim();
+  if (!baseTitle) return Promise.resolve([]);
+
+  return searchKodik(token, "title=" + encodeURIComponent(baseTitle) + "&types=anime-serial")
+    .then(function (d) {
+      const results = (d && d.results) || [];
+      if (!results.length) return [];
+
+      const byMal = {};
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i];
+        const key = String(r.shikimori_id || r.title || "");
+        if (!key) continue;
+        if (!byMal[key]) byMal[key] = [];
+        byMal[key].push(r);
+      }
+
+      const sortedKeys = Object.keys(byMal).sort(function (a, b) {
+        return (Number(a) || 0) - (Number(b) || 0);
+      });
+
+      const targetKey = sortedKeys[targetSeason - 1];
+      return targetKey ? byMal[targetKey] : [];
+    })
+    .catch(function () { return []; });
 }
 
 function getEpisodeLink(item, season, episode) {
   if (item.seasons) {
-    const sKeys = Object.keys(item.seasons);
-    const sObj = item.seasons[String(season)] || item.seasons["1"] || (sKeys.length ? item.seasons[sKeys[0]] : null);
+    const sObj = item.seasons[String(season)];
     if (sObj && sObj.episodes) {
       const epVal = sObj.episodes[String(episode)];
       if (typeof epVal === "string") return epVal;
       if (epVal && epVal.link) return epVal.link;
-      if (Object.keys(sObj.episodes).length > 0) return null;
     }
+    return null;
   }
-  const base = item.link;
-  if (!base) return null;
-  if (season && episode) {
-    return base + (base.indexOf("?") === -1 ? "?" : "&") + "season=" + season + "&episode=" + episode;
+  if (Number(season) === 1 && Number(episode) === 1 && item.link) {
+    return item.link;
   }
-  return base;
+  return null;
 }
 
 function postVideoInfo(url, body, referer, host) {
@@ -384,59 +428,73 @@ function getStreams(tmdbId, mediaType, season, episode) {
       return getKodikToken().then(function (token) {
         if (!token) return [];
 
-        const malPromise = (ids.malList && ids.malList.length)
-          ? searchAllMal(token, ids.malList)
-          : Promise.resolve([]);
+        const baseMal = ids.malList && ids.malList.length ? ids.malList[0] : null;
+        const baseSearch = baseMal
+          ? searchKodik(token, "shikimori_id=" + encodeURIComponent(String(baseMal)) + "&types=anime,anime-serial")
+          : searchKodik(token, "imdb_id=" + encodeURIComponent(ids.imdb) + "&types=anime,anime-serial");
 
-        return malPromise
-          .then(function (results) {
-            if (results && results.length) return results;
-            if (ids.imdb) {
-              return searchKodik(token, "imdb_id=" + encodeURIComponent(ids.imdb))
-                .then(function (d) { return (d && d.results) || []; });
-            }
+        return baseSearch.then(function (data) {
+          if (data && data.error) {
+            cachedToken = null;
             return [];
-          })
-          .then(function (results) {
-            if (!results || !results.length) return [];
+          }
 
-            // Сортируем по приоритету русских студий
-            results.sort(function (a, b) {
-              return studioScore(b) - studioScore(a);
-            });
+          const baseResults = (data && data.results) || [];
 
-            // Если в ответе только 1 часть франшизы — берём до 6 озвучек; если несколько — по 3 на каждую часть
-            const uniqueParts = {};
-            for (let i = 0; i < results.length; i++) {
-              const pKey = String(results[i].shikimori_id || results[i].title || i);
-              uniqueParts[pKey] = true;
+          // Если запрошен 1-й сезон — сразу отдаём найденное
+          if (effSeason === 1) {
+            return resolveItemsToStreams(baseResults, 1, effEpisode);
+          }
+
+          // Если запрошен 2-й и далее сезон:
+          // 1) Сначала проверяем, нет ли нужного сезона прямо внутри карточки Kodik (seasons["2"], seasons["3"]...)
+          const directSeasonItems = baseResults.filter(function (item) {
+            return Boolean(getEpisodeLink(item, effSeason, effEpisode));
+          });
+          if (directSeasonItems.length) {
+            return resolveItemsToStreams(directSeasonItems, effSeason, effEpisode);
+          }
+
+          // 2) Если в Kodik каждый сезон — отдельный тайтл, идём по цепочке сиквелов MAL
+          const sequelPromise = baseMal
+            ? resolveSeasonViaSequels(token, baseMal, effSeason)
+            : Promise.resolve([]);
+
+          return sequelPromise.then(function (sequelResults) {
+            if (sequelResults && sequelResults.length) {
+              return resolveItemsToStreams(sequelResults, 1, effEpisode);
             }
-            const perPartLimit = Object.keys(uniqueParts).length > 1 ? 3 : 6;
-
-            const perPartCount = {};
-            const selected = [];
-            for (let i = 0; i < results.length; i++) {
-              const item = results[i];
-              const pKey = String(item.shikimori_id || item.title || i);
-              const count = perPartCount[pKey] || 0;
-              if (count < perPartLimit) {
-                perPartCount[pKey] = count + 1;
-                selected.push(item);
-              }
-              if (selected.length >= 12) break;
-            }
-
-            const tasks = selected.map(function (item) {
-              return extractStream(item, effSeason, effEpisode);
-            });
-
-            return Promise.all(tasks).then(function (streams) {
-              return streams.filter(Boolean);
+            // 3) Запасной вариант по базовому названию тайтла в Kodik
+            return resolveSeasonViaTitle(token, baseResults, effSeason).then(function (titleResults) {
+              return resolveItemsToStreams(titleResults, 1, effEpisode);
             });
           });
+        });
       });
     })
     .catch(function () { return []; });
+}
+
+function resolveItemsToStreams(items, targetSeason, targetEpisode) {
+  if (!items || !items.length) return Promise.resolve([]);
+
+  const valid = items.filter(function (item) {
+    return Boolean(getEpisodeLink(item, targetSeason, targetEpisode));
+  });
+  if (!valid.length) return Promise.resolve([]);
+
+  valid.sort(function (a, b) {
+    return studioScore(b) - studioScore(a);
+  });
+
+  const selected = valid.slice(0, 6);
+  const tasks = selected.map(function (item) {
+    return extractStream(item, targetSeason, targetEpisode);
+  });
+
+  return Promise.all(tasks).then(function (streams) {
+    return streams.filter(Boolean);
+  });
 }
 
 module.exports = { getStreams };
