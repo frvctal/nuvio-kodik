@@ -4,7 +4,7 @@ let cachedEndpoint = null;
 const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 
 // Опционально: впиши часть названия нужной студии в нижнем регистре (например, "anilibria" или "студийная банда"),
-// чтобы она всегда стояла первой в списке
+// для приоритета при равном качестве и типе перевода
 const MY_STUDIO = "";
 const ONLY_MY_STUDIO = false;
 
@@ -138,72 +138,115 @@ function getKitsuFallbackMal(kitsuId) {
     .catch(function () { return null; });
 }
 
-function parseArmList(data, fallbackImdb) {
-  const list = Array.isArray(data) ? data : (data ? [data] : []);
-  let imdb = fallbackImdb || null;
-  const malList = [];
-  for (let i = 0; i < list.length; i++) {
-    if (list[i] && list[i].imdb && !imdb) imdb = list[i].imdb;
-    if (list[i] && list[i].myanimelist && malList.indexOf(Number(list[i].myanimelist)) === -1) {
-      malList.push(Number(list[i].myanimelist));
-    }
-  }
-  return { imdb: imdb, malList: malList };
+// Cache metadata only. Concurrent requests share the same lookup, failures can retry.
+const mappingCache = new Map();
+function cachedLookup(key, load) {
+  const prior = mappingCache.get(key);
+  if (prior && prior.until > Date.now()) return prior.value;
+  const entry = { until: Date.now() + 1800000 };
+  entry.value = Promise.resolve().then(load).catch(function () { return null; })
+    .then(function (value) {
+      if (!value && mappingCache.get(key) === entry) mappingCache.delete(key);
+      return value;
+    });
+  if (mappingCache.size >= 24) mappingCache.delete(mappingCache.keys().next().value);
+  mappingCache.set(key, entry);
+  return entry.value;
 }
 
-function getIds(rawId) {
-  const strId = String(rawId || "").trim();
+function readJson(url) {
+  return fetch(url).then(function (res) { return res.ok ? res.json() : null; })
+    .catch(function () { return null; });
+}
 
-  if (strId.indexOf("mal:") === 0) {
-    const malId = Number(strId.split(":")[1]);
-    return Promise.resolve({ imdb: null, malList: malId ? [malId] : [] });
-  }
+function positive(value) {
+  return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+}
 
-  if (strId.indexOf("anilist:") === 0) {
-    const alId = strId.split(":")[1];
-    if (!alId) return Promise.resolve({ imdb: null, malList: [] });
-    return fetch("https://arm.haglund.dev/api/v2/anilist?id=" + encodeURIComponent(alId))
-      .then(function (res) { return res.ok ? res.json() : null; })
-      .then(function (data) { return parseArmList(data, null); })
-      .catch(function () { return { imdb: null, malList: [] }; });
-  }
+function parseRequest(rawId, mediaType, season, episode) {
+  const parts = String(rawId || "").trim().toLowerCase().split(":");
+  let source = "themoviedb";
+  if (/^(kitsu|anilist|mal|tmdb|imdb)$/.test(parts[0])) {
+    source = parts.shift();
+    if (source === "tmdb") source = "themoviedb";
+  } else if (/^tt/.test(parts[0])) source = "imdb";
+  const id = parts.shift();
+  if (source === "imdb" ? !/^tt\d+$/.test(id) : !positive(id)) return null;
+  const scoped = source !== "themoviedb" && source !== "imdb";
+  const movie = String(mediaType).toLowerCase() === "movie";
+  if (parts.length > (scoped ? 1 : 2) || (movie && parts.length)) return null;
+  if (parts.length === 2) season = parts.shift();
+  if (parts.length) episode = parts.shift();
+  if (season == null || season === "") season = 1;
+  if (!movie && (!positive(episode) || !positive(season))) return null;
+  return { source: source, id: id, scoped: scoped, movie: movie,
+    season: movie || scoped ? 1 : Number(season), episode: movie ? 1 : Number(episode) };
+}
 
-  if (strId.indexOf("kitsu:") === 0) {
-    const kitsuId = strId.split(":")[1];
-    if (!kitsuId) return Promise.resolve({ imdb: null, malList: [] });
-
-    return fetch("https://arm.haglund.dev/api/v2/kitsu?id=" + encodeURIComponent(kitsuId))
-      .then(function (res) { return res.ok ? res.json() : null; })
-      .then(function (data) {
-        const parsed = parseArmList(data, null);
-        if (parsed.malList.length) return parsed;
-        return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
-          return { imdb: parsed.imdb, malList: fallbackMal ? [fallbackMal] : [] };
-        });
-      })
-      .catch(function () {
-        return getKitsuFallbackMal(kitsuId).then(function (fallbackMal) {
-          return { imdb: null, malList: fallbackMal ? [fallbackMal] : [] };
-        });
+function releases(req) {
+  if (req.source === "mal") return Promise.resolve([{ myanimelist: Number(req.id) }]);
+  return cachedLookup(req.source + ":" + req.id, function () {
+    const route = req.scoped ? "ids?source=" + req.source + "&id=" : req.source + "?id=";
+    return readJson("https://arm.haglund.dev/api/v2/" + route + req.id).then(function (data) {
+      const rows = (Array.isArray(data) ? data : [data]).filter(function (row) {
+        return row && positive(row.myanimelist) &&
+          (!req.scoped || !row[req.source] || String(row[req.source]) === req.id);
       });
-  }
-
-  const isImdb = strId.indexOf("tt") === 0;
-  const url = isImdb
-    ? "https://arm.haglund.dev/api/v2/imdb?id=" + encodeURIComponent(strId)
-    : "https://arm.haglund.dev/api/v2/themoviedb?id=" + encodeURIComponent(strId);
-
-  return fetch(url)
-    .then(function (res) {
-      if (!res.ok) return { imdb: null, malList: [] };
-      return res.json();
-    })
-    .then(function (data) {
-      return parseArmList(data, isImdb ? strId : null);
-    })
-    .catch(function () {
-      return { imdb: null, malList: [] };
+      if (rows.length) return rows;
+      if (req.source !== "kitsu") return null;
+      return getKitsuFallbackMal(req.id).then(function (mal) {
+        return positive(mal) ? [{ myanimelist: mal }] : null;
+      });
     });
+  });
+}
+
+// A single TV season can cover multiple MAL releases. Only use unambiguous
+// episode coordinates; do not infer parts from release years or title prefixes.
+function episodeIndex(mal) {
+  return cachedLookup("episodes:" + mal, function () {
+    return readJson("https://api.ani.zip/mappings?mal_id=" + mal).then(function (data) {
+      if (!data || !data.episodes) return null;
+      const index = {};
+      Object.keys(data.episodes).forEach(function (local) {
+        const ep = data.episodes[local];
+        if (!positive(local) || !ep || !positive(ep.seasonNumber) || !positive(ep.episodeNumber)) return;
+        const key = ep.seasonNumber + ":" + ep.episodeNumber;
+        index[key] = key in index ? 0 : Number(local);
+      });
+      return Object.keys(index).length ? index : null;
+    });
+  });
+}
+
+function resolveRelease(req) {
+  return releases(req).then(function (rows) {
+    if (!rows) return null;
+    const field = req.source === "imdb" ? "thetvdb-season" : "themoviedb-season";
+    const candidates = rows.filter(function (row) {
+      if (req.scoped) return true;
+      if (req.movie) return row.media === "MOVIE" && row["themoviedb-season"] == null;
+      if (!/^(TV|ONA|SPECIAL|OVA)$/.test(row.media)) return false;
+      if (row[field] == null) return req.season === 1 && /^(TV|ONA)$/.test(row.media);
+      return Number(row[field]) === req.season;
+    });
+    const ids = candidates.map(function (row) { return Number(row.myanimelist); })
+      .filter(function (id, i, all) { return i === all.indexOf(id); });
+    if (ids.length === 1) return { mal: ids[0], episode: req.episode };
+    if (!ids.length || ids.length > 8 || req.movie || req.scoped) return null;
+    if (req.source === "themoviedb" && candidates.some(function (r) {
+      return Number(r["thetvdb-season"]) !== req.season;
+    })) return null;
+    return Promise.all(ids.map(episodeIndex)).then(function (indices) {
+      if (indices.some(function (index) { return !index; })) return null;
+      const matches = [];
+      indices.forEach(function (index, i) {
+        const ep = index[req.season + ":" + req.episode];
+        if (ep) matches.push({ mal: ids[i], episode: ep });
+      });
+      return matches.length === 1 ? matches[0] : null;
+    });
+  });
 }
 
 function searchKodik(token, queryParams) {
@@ -217,160 +260,32 @@ function searchKodik(token, queryParams) {
     .catch(function () { return null; });
 }
 
-function searchAllMals(token, malList) {
-  const unique = malList
-    .map(Number)
-    .filter(function (n, idx, arr) { return n > 0 && arr.indexOf(n) === idx; })
-    .sort(function (a, b) { return a - b; })
-    .slice(0, 8);
-
-  return Promise.all(
-    unique.map(function (malId) {
-      return searchKodik(token, "shikimori_id=" + malId + "&types=anime,anime-serial");
-    })
-  ).then(function (responses) {
-    const merged = [];
-    const seen = {};
-    let hasError = false;
-
-    for (let i = 0; i < responses.length; i++) {
-      const d = responses[i];
-      if (!d) continue;
-      if (d.error) {
-        hasError = true;
-        continue;
-      }
-      const list = d.results || [];
-      for (let j = 0; j < list.length; j++) {
-        const item = list[j];
-        const key = String(item.id || (String(item.shikimori_id) + "_" + String(item.translation && item.translation.id)));
-        if (!seen[key]) {
-          seen[key] = true;
-          merged.push(item);
-        }
-      }
-    }
-
-    if (!merged.length && hasError) {
-      cachedToken = null;
-    }
-    return merged;
-  });
-}
-
-function isMultiEpisodeSeries(results) {
-  if (!results || !results.length) return false;
-  return results.some(function (r) {
-    if (r.episodes_count && Number(r.episodes_count) > 1) return true;
-    if (r.last_episode && Number(r.last_episode) > 1) return true;
-    if (r.seasons) {
-      const sKeys = Object.keys(r.seasons);
-      for (let i = 0; i < sKeys.length; i++) {
-        const sObj = r.seasons[sKeys[i]];
-        if (sObj && sObj.episodes && Object.keys(sObj.episodes).length > 1) return true;
-      }
-    }
-    return false;
-  });
-}
-
-function groupAndSortSeries(results) {
-  const map = {};
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i];
-    const key = String(r.shikimori_id || r.id || "");
-    if (!key) continue;
-    if (!map[key]) {
-      map[key] = {
-        key: key,
-        malId: Number(r.shikimori_id) || 0,
-        year: Number(r.year) || 9999,
-        items: []
-      };
-    }
-    if (r.year && Number(r.year) < map[key].year) {
-      map[key].year = Number(r.year);
-    }
-    map[key].items.push(r);
-  }
-
-  const groups = Object.keys(map)
-    .map(function (k) { return map[k]; })
-    .filter(function (g) { return isMultiEpisodeSeries(g.items); });
-
-  groups.sort(function (a, b) {
-    if (a.year !== b.year) return a.year - b.year;
-    return a.malId - b.malId;
-  });
-
-  return groups;
-}
-
-function cleanFranchiseTitle(raw) {
-  if (!raw) return "";
-  return raw
-    .split(":")[0]
-    .replace(/\b(Shou|Ten|Ketsu|Season\s*\d+|S\d+|Part\s*\d+|Cour\s*\d+|2nd|3rd|4th|5th|Final|II|III|IV|V|x2)\b/gi, "")
-    .replace(/[!?.]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function normalizePrefix(str) {
-  return String(str || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9а-яё]+/gi, "");
-}
-
-function resolveSeasonViaTitle(token, sampleItems, targetSeason) {
-  if (!sampleItems || !sampleItems.length) return Promise.resolve([]);
-  const sample = sampleItems[0];
-  const rawOrig = sample.title_orig || "";
-  const rawRu = sample.title || "";
-  const baseTitle = cleanFranchiseTitle(rawOrig || rawRu);
-  if (!baseTitle) return Promise.resolve([]);
-
-  const normPrefix = normalizePrefix(baseTitle);
-
-  return searchKodik(token, "title=" + encodeURIComponent(baseTitle) + "&types=anime-serial")
-    .then(function (d) {
-      const results = (d && d.results) || [];
-      if (!results.length) return [];
-
-      const filtered = results.filter(function (r) {
-        if (!normPrefix || normPrefix.length < 3) return true;
-        const candOrig = normalizePrefix(r.title_orig);
-        const candRu = normalizePrefix(r.title);
-        return (candOrig && candOrig.indexOf(normPrefix) === 0) ||
-               (candRu && candRu.indexOf(normPrefix) === 0);
-      });
-
-      const merged = sampleItems.concat(filtered.length ? filtered : results);
-      const groups = groupAndSortSeries(merged);
-      const targetGroup = groups[targetSeason - 1];
-      return targetGroup ? targetGroup.items : [];
-    })
-    .catch(function () { return []; });
-}
-
+// Called only after narrowing to one exact Shikimori/MAL release.
+// Respect absolute numbers. Never substitute the first episode or a player root.
 function getEpisodeLink(item, season, episode) {
-  if (item.seasons) {
-    const sKeys = Object.keys(item.seasons);
-    let sObj = item.seasons[String(season)];
-    if (!sObj && sKeys.length === 1) {
-      sObj = item.seasons[sKeys[0]];
-    }
-    if (sObj && sObj.episodes) {
-      const epVal = sObj.episodes[String(episode)];
-      if (typeof epVal === "string") return epVal;
-      if (epVal && epVal.link) return epVal.link;
-    }
-    return null;
+  if (season !== 1) return null;
+  if (!item.seasons || !Object.keys(item.seasons).length) {
+    return item.type === "anime" && episode === 1 ? item.link : null;
   }
-  if (Number(season) === 1 && Number(episode) === 1 && item.link) {
-    return item.link;
+  const keys = Object.keys(item.seasons).filter(positive).sort(function (a,b) { return a - b; });
+  let value = null;
+  for (let i = 0; i < keys.length; i++) {
+    const part = item.seasons[keys[i]];
+    const episodes = (part && part.episodes) || {};
+    const candidate = episodes[String(episode)];
+    if (!candidate) continue;
+    if (value) return null;
+    value = candidate;
   }
-  return null;
+  return typeof value === "string" ? value : (value && value.link);
+}
+
+function voiceScore(item) {
+  const t = item.translation || {};
+  const name = String(t.title || "").toLowerCase();
+  if (/sub|субтит|сабы|original|оригинал/.test(name) || /sub/i.test(t.type)) return 0;
+  if (t.type === "voice" || studioScore(item) || /озвуч|русский|дубляж/.test(name)) return 2;
+  return 1;
 }
 
 function postVideoInfo(url, body, referer, host) {
@@ -472,19 +387,23 @@ function extractStream(item, season, episode) {
     })
     .then(function (data) {
       if (!data || !data.links) return null;
-      const qualities = Object.keys(data.links).sort(function (a, b) { return parseInt(b) - parseInt(a); });
+      const qualities = Object.keys(data.links).filter(function (q) {
+        return positive(q) && data.links[q] && data.links[q][0] && data.links[q][0].src;
+      }).sort(function (a, b) { return parseInt(b) - parseInt(a); });
       if (!qualities.length) return null;
 
-      const bestQuality = qualities[0];
-      const encodedSrc = data.links[bestQuality][0].src;
-      const streamUrl = decodeKodikLink(encodedSrc);
+      let bestQuality, streamUrl;
+      for (let i = 0; i < qualities.length && !streamUrl; i++) {
+        bestQuality = qualities[i];
+        streamUrl = decodeKodikLink(data.links[bestQuality][0].src);
+      }
       if (!streamUrl) return null;
 
       return {
-        id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId),
+        id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId) + "-" + season + "-" + episode,
         provider: "Kodik RU",
         name: "Kodik RU",
-        title: "🎙 " + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
+        title: (voiceScore(item) === 0 ? "💬 " : "🎙 ") + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
         url: streamUrl,
         quality: bestQuality + "p"
       };
@@ -492,90 +411,61 @@ function extractStream(item, season, episode) {
     .catch(function () { return null; });
 }
 
-function resolveItemsToStreams(items, targetSeason, targetEpisode) {
-  if (!items || !items.length) return Promise.resolve([]);
-
-  let valid = items.filter(function (item) {
-    return Boolean(getEpisodeLink(item, targetSeason, targetEpisode));
-  });
-  if (!valid.length) return Promise.resolve([]);
-
+function resolveItemsToStreams(items, season, episode) {
+  let valid = items.filter(function (item) { return !!getEpisodeLink(item, season, episode); });
   if (MY_STUDIO && ONLY_MY_STUDIO) {
-    const onlyMy = valid.filter(function (item) {
-      const t = ((item.translation && item.translation.title) || "").toLowerCase();
-      return t.indexOf(MY_STUDIO.toLowerCase()) !== -1;
-    });
-    if (onlyMy.length) valid = onlyMy;
+    const favorites = valid.filter(function (item) { return studioScore(item) === 1000; });
+    if (favorites.length) valid = favorites;
   }
-
   valid.sort(function (a, b) {
-    return studioScore(b) - studioScore(a);
+    return voiceScore(b) - voiceScore(a) || studioScore(b) - studioScore(a);
   });
 
-  const selected = valid.slice(0, 6);
-  const tasks = selected.map(function (item) {
-    return extractStream(item, targetSeason, targetEpisode);
-  });
-
-  return Promise.all(tasks).then(function (streams) {
-    return streams.filter(Boolean);
-  });
+  // Keep the existing six-request concurrency bound. If a batch fails entirely,
+  // try the next translations instead of silently losing the episode.
+  function batch(start) {
+    if (start >= valid.length) return Promise.resolve([]);
+    return Promise.all(valid.slice(start, start + 6).map(function (item) {
+      return extractStream(item, season, episode).then(function (stream) {
+        return stream && { item: item, stream: stream };
+      });
+    })).then(function (results) {
+      const playable = results.filter(Boolean);
+      if (!playable.length) return batch(start + 6);
+      playable.sort(function (a, b) {
+        return voiceScore(b.item) - voiceScore(a.item) ||
+          parseInt(b.stream.quality, 10) - parseInt(a.stream.quality, 10) ||
+          studioScore(b.item) - studioScore(a.item);
+      });
+      const seen = new Set();
+      return playable.map(function (row) { return row.stream; }).filter(function (stream) {
+        if (seen.has(stream.url)) return false;
+        seen.add(stream.url);
+        return true;
+      });
+    });
+  }
+  return batch(0);
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
-  let effSeason = Number(season) || 1;
-  let effEpisode = Number(episode) || 1;
-  const strRaw = String(tmdbId || "").trim();
-
-  if (strRaw.indexOf("kitsu:") === 0 || strRaw.indexOf("mal:") === 0 || strRaw.indexOf("anilist:") === 0) {
-    const kParts = strRaw.split(":");
-    if (kParts.length >= 3 && !episode) {
-      effSeason = 1;
-      effEpisode = Number(kParts[2]) || 1;
-    }
-  }
-
-  return getIds(tmdbId)
-    .then(function (ids) {
-      if ((!ids.malList || !ids.malList.length) && !ids.imdb) return [];
-
-      return getKodikToken().then(function (token) {
-        if (!token) return [];
-
-        const initialPromise = (ids.malList && ids.malList.length)
-          ? searchAllMals(token, ids.malList)
-          : searchKodik(token, "imdb_id=" + encodeURIComponent(ids.imdb) + "&types=anime,anime-serial")
-              .then(function (d) { return (d && d.results) || []; });
-
-        return initialPromise.then(function (allResults) {
-          if (!allResults || !allResults.length) return [];
-
-          const directSeasonItems = allResults.filter(function (item) {
-            return Boolean(getEpisodeLink(item, effSeason, effEpisode));
+  const req = parseRequest(tmdbId, mediaType, season, episode);
+  if (!req) return Promise.resolve([]);
+  return resolveRelease(req).then(function (release) {
+    if (!release) return [];
+    return getKodikToken().then(function (token) {
+      if (!token) return [];
+      return searchKodik(token, "shikimori_id=" + release.mal + "&types=anime,anime-serial")
+        .then(function (data) {
+          if (data && data.error) cachedToken = null;
+          if (!data || !Array.isArray(data.results)) return [];
+          const items = data.results.filter(function (item) {
+            return item && Number(item.shikimori_id) === release.mal;
           });
-          if (effSeason > 1 && directSeasonItems.length) {
-            return resolveItemsToStreams(directSeasonItems, effSeason, effEpisode);
-          }
-
-          const seasonGroups = groupAndSortSeries(allResults);
-
-          if (effSeason === 1) {
-            const firstItems = seasonGroups.length ? seasonGroups[0].items : allResults;
-            return resolveItemsToStreams(firstItems, 1, effEpisode);
-          }
-
-          if (seasonGroups.length >= effSeason) {
-            return resolveItemsToStreams(seasonGroups[effSeason - 1].items, 1, effEpisode);
-          }
-
-          const baseItems = seasonGroups.length ? seasonGroups[0].items : allResults;
-          return resolveSeasonViaTitle(token, baseItems, effSeason).then(function (titleResults) {
-            return resolveItemsToStreams(titleResults, 1, effEpisode);
-          });
+          return resolveItemsToStreams(items, 1, release.episode);
         });
-      });
-    })
-    .catch(function () { return []; });
+    });
+  }).catch(function () { return []; });
 }
 
 module.exports = { getStreams };
