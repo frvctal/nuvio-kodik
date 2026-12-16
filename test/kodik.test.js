@@ -10,6 +10,33 @@ function runtime(lookup = () => null) {
   return ctx;
 }
 
+test("Base64 without padding decodes exactly, including real zero bytes", () => {
+  const api = runtime();
+  for (const raw of ["", "f", "fo", "foo", "a\0", "\0\0", "abcde\0"]) {
+    const encoded = Buffer.from(raw).toString("base64");
+    assert.equal(api.decodeBase64(encoded), raw);
+    assert.equal(api.decodeBase64(encoded.replace(/=+$/, "")), raw);
+  }
+  assert.equal(api.decodeBase64("a"), "");
+});
+
+test("tvOS: a rotated unpadded HLS URL must not end in a synthetic NUL (%00)", () => {
+  const api = runtime();
+  for (const path of ["a", "aa", "aaa"]) {
+    const raw = "//example.org/" + path + "/playlist.m3u8";
+    const encoded = Buffer.from(raw).toString("base64").replace(/=+$/, "")
+      .replace(/[A-Za-z]/g, c => {
+        const base = c <= "Z" ? 65 : 97;
+        return String.fromCharCode(base + (c.charCodeAt(0) - base + 13) % 26);
+      });
+    // Compare the original string. URL() in Node strips trailing control characters.
+    assert.equal(api.decodeKodikLink(encoded), "https:" + raw);
+  }
+  const signed = "https://example.org/1.m3u8?x=abc%2Fdef%3D&y=a+b";
+  assert.equal(api.decodeKodikLink(signed), signed);
+  assert.equal(api.decodeKodikLink(Buffer.from(signed).toString("base64")), signed);
+});
+
 test("Kitsu and MAL absolute episodes take priority over display coordinates", async () => {
   const api = runtime(url => {
     if (url.endsWith("/ids?source=kitsu&id=11")) return { myanimelist: 20 };
