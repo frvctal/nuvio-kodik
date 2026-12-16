@@ -27,6 +27,10 @@ function decodeBase64(str) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
   let output = "";
   str = str.replace(/[^A-Za-z0-9+/=]/g, "");
+  // Kodik omits Base64 padding. Without it, indexOf("") reads missing
+  // characters as zero and appends NUL bytes that tvOS sends as %00.
+  if (str.length % 4 === 1) return "";
+  while (str.length % 4) str += "=";
   for (let i = 0; i < str.length; ) {
     const e1 = chars.indexOf(str.charAt(i++));
     const e2 = chars.indexOf(str.charAt(i++));
@@ -402,7 +406,7 @@ function extractStream(item, season, episode) {
       return {
         id: "kodik-" + String(item.id || item.shikimori_id || "") + "-" + String(transId) + "-" + season + "-" + episode,
         provider: "Kodik RU",
-        name: "Kodik RU",
+        name: (voiceScore(item) === 0 ? "💬 " : "🎙 ") + translationTitle,
         title: (voiceScore(item) === 0 ? "💬 " : "🎙 ") + translationTitle + " • " + bestQuality + "p" + (animeTitle ? (" • " + animeTitle) : ""),
         url: streamUrl,
         quality: bestQuality + "p"
